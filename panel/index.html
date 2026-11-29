@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent tasks</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { background: transparent; }
+      [hidden] { display: none !important; }
+      .visually-hidden {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      body { margin: 0; font-family: var(--oc-font, system-ui, sans-serif); }
+      main { padding: .2rem .25rem .25rem; }
+      p, ol { margin: 0; }
+      .note {
+        border-radius: var(--oc-radius, .4rem);
+        color: var(--oc-muted, currentColor);
+        font-size: .875rem;
+        padding: .4rem .55rem;
+      }
+      .note[data-tone="warning"] {
+        color: var(--oc-warning-text, currentColor);
+        background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
+      }
+      .note:empty { padding: 0; }
+      .notice-area { display: flex; align-items: center; gap: .3rem; }
+      .notice-area .note { flex: 1; }
+      .tasks { display: grid; gap: .3rem; padding: 0; list-style: none; }
+      .notice-area[data-message] + .tasks:not(:empty) { margin-block-start: .3rem; }
+      .task {
+        padding: .45rem .6rem .25rem;
+        border-radius: var(--oc-radius, .4rem);
+        background: color-mix(in srgb, var(--oc-fg) 5%, transparent);
+      }
+      .task:focus-visible { background: color-mix(in srgb, var(--oc-fg) 10%, transparent); }
+      .task-heading {
+        display: flex;
+        gap: .45rem;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+      .agent {
+        min-inline-size: 0;
+        font-weight: 650;
+        overflow-wrap: anywhere;
+        text-align: match-parent;
+      }
+      .task-status { flex: 0 0 auto; }
+      .description {
+        margin-block-start: .12rem;
+        color: var(--oc-muted);
+        font-size: .875rem;
+        overflow-wrap: anywhere;
+        text-align: match-parent;
+      }
+      .task-footer {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: start;
+        gap: .4rem;
+        margin-block-start: .15rem;
+      }
+      .task-clock {
+        color: var(--oc-muted);
+        font-size: .85rem;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+      }
+      .task-clock time { unicode-bidi: isolate; }
+      .task-clock summary {
+        padding-block: .2rem;
+        cursor: pointer;
+        border-radius: var(--oc-radius, .4rem);
+      }
+      .task-clock summary:hover, .task-clock summary:focus-visible {
+        background: var(--oc-hover);
+        color: var(--oc-fg);
+      }
+      .task-clock summary:focus-visible { outline: none; }
+      .precise-time { padding-inline-start: .45rem; padding-block-end: .3rem; }
+      .missing-time { padding-block: .2rem; }
+      .task-action { justify-self: end; }
+      .paging {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        column-gap: .3rem;
+        margin-block-start: .35rem;
+      }
+      .notice-area [aria-disabled="true"], .paging [aria-disabled="true"] { color: var(--oc-muted); cursor: wait; }
+      @media (pointer: coarse) {
+        .task { min-block-size: max(44px, 3.143rem); }
+        .task-clock summary { min-block-size: max(36px, 2.571rem); padding-block: .6rem; }
+        .missing-time { padding-block: .6rem; }
+      }
+      @media (forced-colors: active) {
+        .task-clock summary:focus-visible { outline: 1px solid Highlight; }
+      }
+    </style>
+  </head>
+  <body>
+    <main id="timeline">
+      <div class="notice-area" data-message>
+        <p class="note" id="notice" role="status">Loading agent tasks</p>
+        <div id="retry-latest" hidden></div>
+      </div>
+      <ol class="tasks" role="list" aria-label="Agent tasks"></ol>
+      <div class="paging" hidden>
+        <div id="load-earlier"></div>
+        <p class="note" id="paging-note" role="status"></p>
+      </div>
+    </main>
+    <script src="main.js"></script>
+  </body>
+</html>

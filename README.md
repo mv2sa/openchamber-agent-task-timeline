@@ -1,0 +1,49 @@
+# Agent Task Timeline
+
+See which agent a chat called, when the call started, and what happened. The agent name appears on the tool row as soon as the call specifies it. **Work Status → Agent tasks** lists each recorded invocation in the current chat.
+
+## Install
+
+Requires OpenChamber 2.8.0 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
+
+1. Open **Settings → Extensions**.
+2. Paste `https://github.com/mv2sa/openchamber-agent-task-timeline` into **Folder, ZIP, or URL** and choose **Add**.
+3. Review the requested permissions and choose **Allow and enable**.
+
+The GitHub repository ships the built panel and service. Installing needs no Bun or build step. On mobile, the extension is installed on the OpenChamber server you're connected to.
+
+## Demos
+
+Both recordings use a synthetic chat in stock OpenChamber 2.8.0 with OpenCode 2.4.2. The phone view uses browser emulation.
+
+### Desktop web
+
+![OpenChamber shows agent names in chat and invocation times and status in Work Status](docs/demos/desktop.gif)
+
+### Mobile web
+
+<img src="docs/demos/mobile.gif" alt="OpenChamber on a phone shows the Agent tasks section in the workspace drawer" width="390">
+
+## Use the timeline
+
+- Open **Work Status → Agent tasks**. On a phone, open the workspace drawer first.
+- Select a timestamp to see milliseconds and the time zone. If OpenCode didn't record the start, the row says **Invocation time unknown**.
+- Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. The panel can't jump to the original tool row in the parent chat.
+- Choose **Load earlier** when available to see older calls.
+
+A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls.
+
+The extension has no settings of its own. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
+
+## Permissions
+
+OpenChamber runs the local service under the server user's account without a sandbox. Approve it only if you trust its code. The service uses OpenChamber's read-only OpenCode connection to check the selected chat and linked children. It returns task metadata to the panel, keeps no transcript log, and sends nothing to external services. It uses session access to open child chats. The extension does not run agents or change their settings.
+
+## Build from source
+
+```sh
+bun install --frozen-lockfile
+bun run check
+```
+
+In **Settings → Extensions**, add the built folder by its path on the OpenChamber server.

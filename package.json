@@ -1,0 +1,39 @@
+{
+  "name": "openchamber-agent-task-timeline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun --no-install node_modules/@openchamber/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js && bun --no-install node_modules/@openchamber/sdk/scripts/bundle-guest.ts --node service/main.ts service/main.js",
+    "test": "bun test",
+    "check:sdk": "bun --no-install node_modules/@openchamber/sdk/scripts/check-guest.ts .",
+    "check": "bun run build && node --check panel/main.js && node --check service/main.js && bun run test && bun run check:sdk"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.8.0"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": { "openchamber": ">=2.8.0" },
+    "id": "agent-task-timeline",
+    "name": "Agent Task Timeline",
+    "icon": "robot-2",
+    "contributes": {
+      "statusSection": {
+        "entry": "panel/index.html",
+        "height": 240,
+        "title": "Agent tasks"
+      },
+      "capabilities": ["sessions"],
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "provides": ["opencode"]
+      },
+      "tools": [
+        { "match": "subagent", "title": "{input.agent}" },
+        { "match": "task", "title": "{input.subagent_type}" }
+      ]
+    }
+  }
+}
