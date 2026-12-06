@@ -4,17 +4,21 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck": "bun check --no-script",
     "build": "bun --no-install node_modules/@openchamber/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js && bun --no-install node_modules/@openchamber/sdk/scripts/bundle-guest.ts --node service/main.ts service/main.js",
     "test": "bun test",
     "check:sdk": "bun --no-install node_modules/@openchamber/sdk/scripts/check-guest.ts .",
-    "check": "bun run build && node --check panel/main.js && node --check service/main.js && bun run test && bun run check:sdk"
+    "check": "bun run typecheck && bun run build && node --check panel/main.js && node --check service/main.js && bun run test && bun run check:sdk"
   },
   "devDependencies": {
-    "@openchamber/sdk": "2.8.0"
+    "@openchamber/sdk": "2.8.0",
+    "@types/bun": "1.4.5"
   },
   "openchamber": {
     "apiVersion": 1,
-    "engines": { "openchamber": ">=2.8.0" },
+    "engines": {
+      "openchamber": ">=2.8.0"
+    },
     "id": "agent-task-timeline",
     "name": "Agent Task Timeline",
     "icon": "robot-2",
@@ -31,8 +35,14 @@
         "provides": ["opencode"]
       },
       "tools": [
-        { "match": "subagent", "title": "{input.agent}" },
-        { "match": "task", "title": "{input.subagent_type}" }
+        {
+          "match": "subagent",
+          "title": "{input.agent}"
+        },
+        {
+          "match": "task",
+          "title": "{input.subagent_type}"
+        }
       ]
     }
   }

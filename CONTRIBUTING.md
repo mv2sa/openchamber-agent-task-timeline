@@ -14,7 +14,7 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-`bun run check` rebuilds `panel/main.js` and `service/main.js`, checks their syntax with Node, runs all unit tests, and validates the extension manifest with `@openchamber/sdk`.
+`bun run check` runs TypeScript type-checking (`bun run typecheck`), rebuilds `panel/main.js` and `service/main.js`, checks their syntax with Node, runs all unit tests, and validates the extension manifest with `@openchamber/sdk`.
 
 ### Committed bundles
 
