@@ -1,0 +1,26 @@
+name: PR intake
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-intake-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  intake:
+    uses: mv2sa/.github/.github/workflows/pr-intake.yml@57e5073096dd208a9e7cdb1f6a6b69f8d52e711d
+    with:
+      pr-number: ${{ github.event.pull_request.number }}
+      allowed-media-prefixes: "docs/demos/"
+      extra-size-excludes: "panel/main.js,service/main.js"
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
