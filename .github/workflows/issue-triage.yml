@@ -1,0 +1,32 @@
+name: Issue triage
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: >-
+      !github.event.issue.pull_request &&
+      (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage '))
+    uses: mv2sa/.github/.github/workflows/issue-triage.yml@a569450df3f5dcd1d40a1ab26ad06e11360028fe
+    with:
+      issue-number: ${{ github.event.issue.number }}
+      commenter: ${{ github.event.comment.user.login }}
+      author-association: ${{ github.event.comment.author_association }}
+      comment-body: ${{ github.event.comment.body }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
