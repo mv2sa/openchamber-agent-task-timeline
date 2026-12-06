@@ -1,4 +1,4 @@
-import type { GuestRequestResult } from '@openchamber/sdk';
+import type { GuestRequestResult, GuestStatusControl } from '@openchamber/sdk';
 import type { TaskStatus, TimelineRow, TimelineSnapshot } from '../contract.ts';
 
 const STATUSES = new Set<string>(['launching', 'running', 'completed', 'failed', 'cancelled', 'unknown'] satisfies TaskStatus[]);
@@ -43,12 +43,31 @@ export function readTimelineResponse({ status, body }: GuestRequestResult): Time
   return readSnapshot(body);
 }
 
-type LatestRead = 'fresh' | 'failed' | 'too-large' | 'retrying';
+// Bounds earlier pages auto-loaded per loaded history window. A disjoint head
+// refresh discards prior paged history and starts a fresh window budget.
+export const MAX_AUTO_EARLIER_PAGES = 10;
+
+type LatestRead = 'fresh' | 'failed' | 'too-large';
+type EarlierState = 'idle' | 'failed' | 'too-large' | 'capped';
+export type EarlierView = 'loading' | 'failed' | 'too-large' | 'capped' | null;
 
 export type TimelineView =
-  | { kind: 'no-session' | 'loading' | 'unavailable' }
-  | { kind: 'too-large'; retrying: boolean }
-  | { kind: 'ready'; rows: readonly TimelineRow[]; latest: LatestRead; earlier: 'idle' | 'loading' | 'failed' | 'too-large' | null };
+  | { kind: 'no-session' }
+  | { kind: 'loading' }
+  | { kind: 'unavailable'; refreshing: boolean }
+  | { kind: 'too-large'; refreshing: boolean }
+  | { kind: 'ready'; rows: readonly TimelineRow[]; latest: LatestRead; earlier: EarlierView; refreshing: boolean };
+
+export function isTimelineBusy(view: TimelineView): boolean {
+  if (view.kind === 'no-session') return false;
+  if (view.kind === 'loading') return true;
+  return view.refreshing || (view.kind === 'ready' && view.earlier === 'loading');
+}
+
+export function statusControlsForView(view: TimelineView): GuestStatusControl[] {
+  if (view.kind === 'no-session') return [];
+  return [{ kind: 'button', id: 'refresh', label: 'Refresh', disabled: isTimelineBusy(view) }];
+}
 
 type Session = {
   id: string;
@@ -56,8 +75,12 @@ type Session = {
   headMessageIds: string[];
   headCursor: string | null;
   hasPaged: boolean;
+  autoEarlierPages: number;
+  seenCursors: Set<string>;
   latest: LatestRead;
-  earlier: 'idle' | 'queued' | 'loading' | 'failed' | 'too-large';
+  earlier: EarlierState;
+  manualRefresh: boolean;
+  retryEarlier: boolean;
 };
 
 function updateLatest(scope: Session, latest: TimelineSnapshot): TimelineSnapshot {
@@ -67,6 +90,8 @@ function updateLatest(scope: Session, latest: TimelineSnapshot): TimelineSnapsho
   scope.headMessageIds = latest.messageIds;
   if (!current || !scope.hasPaged || latest.nextCursor === null) {
     scope.hasPaged = false;
+    scope.autoEarlierPages = 0;
+    scope.seenCursors.clear();
     return latest;
   }
   // The new oldest message must be in the loaded history to bridge the windows.
@@ -75,6 +100,8 @@ function updateLatest(scope: Session, latest: TimelineSnapshot): TimelineSnapsho
   const overlap = boundary ? current.messageIds.indexOf(boundary) : -1;
   if (headCursor !== latest.nextCursor && overlap < 0) {
     scope.hasPaged = false;
+    scope.autoEarlierPages = 0;
+    scope.seenCursors.clear();
     return latest;
   }
   const replaced = new Set([
@@ -113,7 +140,9 @@ export function createTimeline(
   read: (sessionId: string, cursor: string | null) => Promise<TimelineSnapshot>,
   publish: (view: TimelineView) => void,
   schedule = scheduleRefresh,
+  maxAutoEarlierPages = MAX_AUTO_EARLIER_PAGES,
 ) {
+  const pageCap = Number.isFinite(maxAutoEarlierPages) ? Math.max(0, Math.floor(maxAutoEarlierPages)) : MAX_AUTO_EARLIER_PAGES;
   let session: Session | null = null;
   let visible = false;
   let disposed = false;
@@ -121,15 +150,37 @@ export function createTimeline(
   let refreshRequested = false;
   let cancelRefresh: (() => void) | undefined;
 
+  const canAutoLoadEarlier = (scope: Session): boolean =>
+    scope.snapshot !== null
+    && scope.snapshot.nextCursor !== null
+    && scope.latest !== 'failed'
+    && scope.earlier === 'idle'
+    && scope.autoEarlierPages < pageCap;
+
+  function earlierView(scope: Session): EarlierView {
+    if (!scope.snapshot || scope.snapshot.nextCursor === null) return null;
+    if (scope.earlier === 'failed' || scope.earlier === 'too-large' || scope.earlier === 'capped') {
+      return scope.earlier;
+    }
+    return canAutoLoadEarlier(scope) ? 'loading' : null;
+  }
+
   function paint() {
     if (!session) publish({ kind: 'no-session' });
     else if (session.snapshot) publish({
-      kind: 'ready', rows: session.snapshot.rows, latest: session.latest,
-      earlier: session.snapshot.nextCursor === null ? null : session.earlier === 'queued' ? 'loading' : session.earlier,
+      kind: 'ready',
+      rows: session.snapshot.rows,
+      latest: session.latest,
+      earlier: earlierView(session),
+      refreshing: session.manualRefresh,
     });
-    else if (session.latest === 'too-large' || session.latest === 'retrying') {
-      publish({ kind: 'too-large', retrying: session.latest === 'retrying' });
-    } else publish({ kind: session.latest === 'failed' ? 'unavailable' : 'loading' });
+    else if (session.latest === 'too-large') {
+      publish({ kind: 'too-large', refreshing: session.manualRefresh });
+    } else if (session.latest === 'failed') {
+      publish({ kind: 'unavailable', refreshing: session.manualRefresh });
+    } else {
+      publish({ kind: 'loading' });
+    }
   }
 
   function stopTimer() {
@@ -137,20 +188,28 @@ export function createTimeline(
     cancelRefresh = undefined;
   }
 
+  function ensureTimer() {
+    if (disposed || !visible || !session || session.latest === 'too-large' || cancelRefresh) return;
+    cancelRefresh = schedule(() => {
+      stopTimer();
+      refreshRequested = true;
+      drain();
+    });
+  }
+
   function drain() {
     if (disposed || !visible || !session || reading) return;
-    stopTimer();
     if (refreshRequested) {
+      stopTimer();
       refreshRequested = false;
       void load(session, null);
-    } else if (session.earlier === 'queued' && session.snapshot?.nextCursor) {
-      session.earlier = 'loading';
-      void load(session, session.snapshot.nextCursor);
+    } else if (canAutoLoadEarlier(session)) {
+      ensureTimer();
+      void load(session, session.snapshot!.nextCursor);
     } else if (session.latest !== 'too-large') {
-      cancelRefresh = schedule(() => {
-        refreshRequested = true;
-        drain();
-      });
+      ensureTimer();
+    } else {
+      stopTimer();
     }
   }
 
@@ -160,27 +219,53 @@ export function createTimeline(
       const next = await read(scope.id, cursor);
       if (disposed || session !== scope) return;
       if (cursor === null) {
-        const previousCursor = scope.snapshot?.nextCursor;
+        const previousCursor = scope.snapshot?.nextCursor ?? null;
+        const hadPaged = scope.hasPaged;
         scope.snapshot = updateLatest(scope, next);
         scope.latest = 'fresh';
-        if (scope.snapshot.nextCursor === null || (scope.earlier === 'too-large' && previousCursor !== scope.snapshot.nextCursor)) {
+        if (scope.snapshot.nextCursor === null) {
           scope.earlier = 'idle';
+        } else if (previousCursor !== scope.snapshot.nextCursor || (hadPaged && !scope.hasPaged)) {
+          scope.earlier = scope.autoEarlierPages >= pageCap ? 'capped' : 'idle';
+        } else if (scope.earlier === 'idle' && scope.autoEarlierPages >= pageCap) {
+          scope.earlier = 'capped';
+        }
+        if (!refreshRequested && scope.retryEarlier) {
+          scope.retryEarlier = false;
+          if (scope.earlier === 'failed' || scope.earlier === 'too-large') {
+            scope.earlier = scope.autoEarlierPages >= pageCap ? 'capped' : 'idle';
+          }
         }
       } else if (scope.snapshot) {
-        if (next.nextCursor === cursor) throw new Error('Timeline cursor did not advance');
+        if (next.nextCursor === cursor || (next.nextCursor !== null && scope.seenCursors.has(next.nextCursor))) {
+          throw new Error('Timeline cursor did not advance');
+        }
+        scope.seenCursors.add(cursor);
         scope.snapshot = appendEarlier(scope.snapshot, next);
         scope.hasPaged = true;
-        scope.earlier = 'idle';
+        scope.autoEarlierPages += 1;
+        scope.earlier = scope.snapshot.nextCursor !== null && scope.autoEarlierPages >= pageCap ? 'capped' : 'idle';
       }
     } catch (error) {
       if (disposed || session !== scope) return;
       const failure = error instanceof TimelinePageTooLarge ? 'too-large' : 'failed';
       if (cursor === null) {
         scope.latest = failure;
-        if (failure === 'too-large') refreshRequested = false;
-      } else scope.earlier = failure;
+        if (failure === 'too-large' && !scope.manualRefresh) refreshRequested = false;
+        if (!refreshRequested && scope.retryEarlier) {
+          scope.retryEarlier = false;
+          if (failure === 'too-large' && (scope.earlier === 'failed' || scope.earlier === 'too-large')) {
+            scope.earlier = scope.autoEarlierPages >= pageCap ? 'capped' : 'idle';
+          }
+        }
+      } else {
+        scope.earlier = failure;
+      }
     } finally {
       reading = false;
+      if (cursor === null && !refreshRequested && session === scope) {
+        scope.manualRefresh = false;
+      }
       if (!disposed && visible && session === scope) paint();
       drain();
     }
@@ -191,7 +276,17 @@ export function createTimeline(
       if (disposed || (session?.id ?? null) === id) return;
       stopTimer();
       session = id === null ? null : {
-        id, snapshot: null, headMessageIds: [], headCursor: null, hasPaged: false, latest: 'fresh', earlier: 'idle',
+        id,
+        snapshot: null,
+        headMessageIds: [],
+        headCursor: null,
+        hasPaged: false,
+        autoEarlierPages: 0,
+        seenCursors: new Set(),
+        latest: 'fresh',
+        earlier: 'idle',
+        manualRefresh: false,
+        retryEarlier: false,
       };
       refreshRequested = session !== null;
       paint();
@@ -200,29 +295,33 @@ export function createTimeline(
     setVisible(next: boolean) {
       if (disposed || visible === next) return;
       visible = next;
-      if (!visible) stopTimer();
-      else {
+      if (!visible) {
+        stopTimer();
+        refreshRequested = false;
+        if (session) {
+          session.manualRefresh = false;
+          session.retryEarlier = false;
+        }
+      } else {
         refreshRequested = session !== null && session.latest !== 'too-large';
         paint();
         drain();
       }
     },
-    retryLatest() {
-      if (disposed || !visible || session?.latest !== 'too-large') return;
-      session.latest = 'retrying';
+    refresh() {
+      if (disposed || !visible || !session || session.manualRefresh) return;
+      if (session.snapshot === null && session.latest === 'fresh') return;
+      stopTimer();
+      session.manualRefresh = true;
+      session.retryEarlier = session.earlier === 'failed' || session.earlier === 'too-large';
       refreshRequested = true;
-      paint();
-      drain();
-    },
-    loadEarlier() {
-      if (disposed || !visible || !session?.snapshot?.nextCursor || session.earlier === 'queued' || session.earlier === 'loading') return;
-      session.earlier = 'queued';
       paint();
       drain();
     },
     dispose() {
       disposed = true;
       session = null;
+      refreshRequested = false;
       stopTimer();
     },
   };

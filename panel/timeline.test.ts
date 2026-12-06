@@ -1,13 +1,20 @@
 import { describe, expect, test } from 'bun:test';
 import type { TimelineRow, TimelineSnapshot } from '../contract.ts';
-import { createTimeline, readSnapshot, readTimelineResponse, type TimelineView } from './timeline.ts';
+import {
+  createTimeline,
+  isTimelineBusy,
+  readSnapshot,
+  readTimelineResponse,
+  statusControlsForView,
+  type TimelineView,
+} from './timeline.ts';
 
 const row = (id: string, status: TimelineRow['status'] = 'completed'): TimelineRow => ({
   messageId: `msg_${id}`, callId: `call_${id}`, agent: id, description: null,
   startedAt: null, childSessionId: null, status,
 });
 
-function stand() {
+function stand(maxAutoEarlierPages?: number) {
   const views: TimelineView[] = [];
   const requests: Array<{
     session: string;
@@ -23,6 +30,7 @@ function stand() {
       timers.add(refresh);
       return () => timers.delete(refresh);
     },
+    maxAutoEarlierPages,
   );
   return {
     timeline,
@@ -117,117 +125,318 @@ describe('timeline frame lifecycle', () => {
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.fail();
-    expect(s.lastView()).toEqual({ kind: 'unavailable' });
+    expect(s.lastView()).toEqual({ kind: 'unavailable', refreshing: false });
     s.advance();
     await s.respond([row('loaded')]);
     s.advance();
     await s.fail();
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('loaded')], latest: 'failed', earlier: null });
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('loaded')], latest: 'failed', earlier: null, refreshing: false });
     s.advance();
     await s.respond([]);
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [], latest: 'fresh', earlier: null });
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [], latest: 'fresh', earlier: null, refreshing: false });
   });
 
-  test('an oversized head pauses polling until Retry or a session switch', async () => {
+  test('an oversized head pauses polling until Refresh or a session switch', async () => {
     const s = stand();
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.fail(413);
-    expect(s.lastView()).toEqual({ kind: 'too-large', retrying: false });
+    expect(s.lastView()).toEqual({ kind: 'too-large', refreshing: false });
     expect(s.timers.size).toBe(0);
     s.timeline.setVisible(false);
     s.timeline.setVisible(true);
     expect(s.calls()).toEqual([['current', null]]);
 
-    s.timeline.retryLatest();
-    s.timeline.retryLatest();
-    expect(s.lastView()).toEqual({ kind: 'too-large', retrying: true });
+    s.timeline.refresh();
+    s.timeline.refresh();
+    expect(s.lastView()).toEqual({ kind: 'too-large', refreshing: true });
     expect(s.calls()).toEqual([['current', null], ['current', null]]);
     await s.respond([row('loaded')], 'recent');
+    expect(s.calls().at(-1)).toEqual(['current', 'recent']);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('loaded')], latest: 'fresh', earlier: 'loading', refreshing: false });
+    await s.respond([row('older')]);
     s.advance();
     await s.fail(413);
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('loaded')], latest: 'too-large', earlier: 'idle' });
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('loaded'), row('older')], latest: 'too-large', earlier: null, refreshing: false });
     expect(s.timers.size).toBe(0);
 
     s.timeline.setSession('next');
     expect(s.calls().at(-1)).toEqual(['next', null]);
     await s.fail();
-    expect(s.lastView()).toEqual({ kind: 'unavailable' });
+    expect(s.lastView()).toEqual({ kind: 'unavailable', refreshing: false });
     expect(s.timers.size).toBe(1);
   });
 
-  test('an oversized earlier page keeps the loaded rows and leaves head polling on', async () => {
-    const s = stand();
-    s.timeline.setVisible(true);
-    s.timeline.setSession('current');
-    await s.respond([row('recent')], 'recent');
-    s.timeline.loadEarlier();
-    await s.respond([row('earlier')], 'earlier');
-    s.timeline.loadEarlier();
-    await s.fail(413);
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent'), row('earlier')], latest: 'fresh', earlier: 'too-large' });
-
-    s.advance();
-    await s.respond([row('recent')], 'recent');
-    expect(s.calls().at(-1)).toEqual(['current', null]);
-    expect(s.lastView()).toMatchObject({ earlier: 'too-large' });
-    s.timeline.loadEarlier();
-    expect(s.calls().at(-1)).toEqual(['current', 'earlier']);
-    await s.respond([row('oldest')]);
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent'), row('earlier'), row('oldest')], latest: 'fresh', earlier: null });
-  });
-
-  test('keeps manually loaded history and serializes paging with the refresh', async () => {
+  test('auto-loads earlier pages and prioritizes a due 5s head refresh between slow earlier pages', async () => {
     const s = stand();
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.respond([row('newest', 'running')], 'before-newest');
-    s.timeline.loadEarlier();
-    await s.respond([row('older')], 'before-older');
+    expect(s.timers.size).toBe(1);
+    expect(s.calls()).toEqual([['current', null], ['current', 'before-newest']]);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('newest', 'running')], latest: 'fresh', earlier: 'loading', refreshing: false,
+    });
+
+    // While an earlier page is in flight, the 5s timer fires; the head refresh runs next before continuing paging.
     s.advance();
-    s.timeline.loadEarlier();
-    expect(s.calls()).toHaveLength(3);
-    expect(s.lastView()).toMatchObject({ earlier: 'loading' });
+    expect(s.timers.size).toBe(0);
+    await s.respond([row('older')], 'before-older');
+    expect(s.calls().at(-1)).toEqual(['current', null]);
+    expect(s.timers.size).toBe(0);
     await s.respond([row('extra'), row('newest')], 'before-extra');
+    expect(s.timers.size).toBe(1);
     expect(s.calls().at(-1)).toEqual(['current', 'before-older']);
     await s.respond([row('oldest')]);
     expect(s.lastView()).toEqual({
-      kind: 'ready', rows: [row('extra'), row('newest'), row('older'), row('oldest')], latest: 'fresh', earlier: null,
+      kind: 'ready', rows: [row('extra'), row('newest'), row('older'), row('oldest')], latest: 'fresh', earlier: null, refreshing: false,
+    });
+    expect(s.timers.size).toBe(1);
+  });
+
+  test('caps auto-loaded earlier pages and keeps the cap across overlapping polls and manual Refresh', async () => {
+    const s = stand(2);
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('p0')], 'c1');
+    await s.respond([row('p1')], 'c2');
+    await s.respond([row('p2')], 'c3');
+    expect(s.calls()).toEqual([['current', null], ['current', 'c1'], ['current', 'c2']]);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('p0'), row('p1'), row('p2')], latest: 'fresh', earlier: 'capped', refreshing: false,
+    });
+    expect(s.timers.size).toBe(1);
+
+    s.advance();
+    await s.respond([row('p0')], 'c1');
+    expect(s.calls()).toHaveLength(4);
+    expect(s.lastView()).toMatchObject({ earlier: 'capped', refreshing: false });
+    expect(s.timers.size).toBe(1);
+
+    s.timeline.refresh();
+    expect(s.lastView()).toMatchObject({ earlier: 'capped', refreshing: true });
+    await s.respond([row('p0_new'), row('p0')], 'c1_new');
+    expect(s.calls()).toHaveLength(5);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('p0_new'), row('p0'), row('p1'), row('p2')], latest: 'fresh', earlier: 'capped', refreshing: false,
+    });
+    expect(s.timers.size).toBe(1);
+  });
+
+  test('pauses auto-load when hidden and resumes remaining pages on reopen', async () => {
+    const s = stand(3);
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('p0')], 'c1');
+    expect(s.calls()).toEqual([['current', null], ['current', 'c1']]);
+    s.timeline.setVisible(false);
+    await s.respond([row('p1')], 'c2');
+    expect(s.calls()).toEqual([['current', null], ['current', 'c1']]);
+    expect(s.timers.size).toBe(0);
+
+    s.timeline.setVisible(true);
+    expect(s.calls()).toEqual([['current', null], ['current', 'c1'], ['current', null]]);
+    expect(s.lastView()).toMatchObject({ rows: [row('p0'), row('p1')], earlier: 'loading' });
+    await s.respond([row('p0')], 'c1');
+    expect(s.calls().at(-1)).toEqual(['current', 'c2']);
+    await s.respond([row('p2')]);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('p0'), row('p1'), row('p2')], latest: 'fresh', earlier: null, refreshing: false,
     });
   });
 
-  test('resumes paging past an empty recent page and keeps rows after a paging failure', async () => {
+  test('an oversized earlier page keeps the loaded rows, leaves head polling on, and retries on Refresh', async () => {
+    const s = stand();
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('recent')], 'recent');
+    await s.respond([row('earlier')], 'earlier');
+    await s.fail(413);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent'), row('earlier')], latest: 'fresh', earlier: 'too-large', refreshing: false });
+
+    s.advance();
+    await s.respond([row('recent')], 'recent');
+    expect(s.calls().at(-1)).toEqual(['current', null]);
+    expect(s.lastView()).toMatchObject({ earlier: 'too-large', refreshing: false });
+
+    s.timeline.refresh();
+    expect(s.calls().at(-1)).toEqual(['current', null]);
+    expect(s.lastView()).toMatchObject({ earlier: 'too-large', refreshing: true });
+    await s.respond([row('recent')], 'recent');
+    expect(s.lastView()).toMatchObject({ earlier: 'loading', refreshing: false });
+    expect(s.calls().at(-1)).toEqual(['current', 'earlier']);
+    await s.respond([row('oldest')]);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('recent'), row('earlier'), row('oldest')], latest: 'fresh', earlier: null, refreshing: false,
+    });
+  });
+
+  test('Refresh retries a retained failed earlier cursor even if head returns 413, and preserves earlier failure on head 502', async () => {
+    const s = stand();
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('recent')], 'A');
+    await s.fail(502);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent')], latest: 'fresh', earlier: 'failed', refreshing: false });
+
+    // Silent head poll gets 413; manual Refresh also gets 413, yet still retries retained cursor A.
+    s.advance();
+    await s.fail(413);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent')], latest: 'too-large', earlier: 'failed', refreshing: false });
+    expect(s.timers.size).toBe(0);
+
+    s.timeline.refresh();
+    expect(s.calls().at(-1)).toEqual(['current', null]);
+    await s.fail(413);
+    expect(s.calls().at(-1)).toEqual(['current', 'A']);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent')], latest: 'too-large', earlier: 'loading', refreshing: false });
+    await s.respond([row('older')], null);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('recent'), row('older')], latest: 'too-large', earlier: null, refreshing: false });
+    expect(s.timers.size).toBe(0);
+
+    // On a session where head fails 502 during Refresh, the earlier failure is preserved (not hidden) and A is not spammed.
+    s.timeline.setSession('second');
+    await s.respond([row('r2')], 'B');
+    await s.fail(502);
+    s.timeline.refresh();
+    await s.fail(502);
+    expect(s.calls().at(-1)).toEqual(['second', null]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('r2')], latest: 'failed', earlier: 'failed', refreshing: false });
+  });
+
+  test('auto-loads past an empty recent page and keeps rows after a paging failure without poll spam', async () => {
     const s = stand();
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.respond([], 'first');
-    s.timeline.loadEarlier();
-    await s.respond([row('older')], 'second');
+    expect(s.calls().at(-1)).toEqual(['current', 'first']);
+    await s.fail();
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [], latest: 'fresh', earlier: 'failed', refreshing: false });
+
+    // A silent poll with the same first cursor must not spam-retry the broken first earlier page.
     s.advance();
     await s.respond([], 'first');
-    s.timeline.loadEarlier();
+    expect(s.calls()).toEqual([['current', null], ['current', 'first'], ['current', null]]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [], latest: 'fresh', earlier: 'failed', refreshing: false });
+
+    // Manual Refresh reloads head and retries the failed earlier cursor.
+    s.timeline.refresh();
+    await s.respond([], 'first');
+    expect(s.calls().at(-1)).toEqual(['current', 'first']);
+    await s.respond([row('older')], 'second');
     expect(s.calls().at(-1)).toEqual(['current', 'second']);
     await s.fail();
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('older')], latest: 'fresh', earlier: 'failed' });
-    s.timeline.loadEarlier();
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('older')], latest: 'fresh', earlier: 'failed', refreshing: false });
+
+    s.advance();
+    await s.respond([], 'first');
+    expect(s.calls().at(-1)).toEqual(['current', null]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('older')], latest: 'fresh', earlier: 'failed', refreshing: false });
+
+    s.timeline.refresh();
+    await s.respond([], 'first');
+    expect(s.calls().at(-1)).toEqual(['current', 'second']);
     await s.respond([], 'second');
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('older')], latest: 'fresh', earlier: 'failed' });
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('older')], latest: 'fresh', earlier: 'failed', refreshing: false });
+  });
+
+  test('detects multi-page cursor cycles as a paging failure instead of reporting capped', async () => {
+    const s = stand(4);
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('p0')], 'A');
+    await s.respond([row('p1')], 'B');
+    await s.respond([row('p2')], 'A');
+    expect(s.calls()).toEqual([['current', null], ['current', 'A'], ['current', 'B']]);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('p0'), row('p1')], latest: 'fresh', earlier: 'failed', refreshing: false,
+    });
+
+    // Manual Refresh retries B and succeeds once the cursor stops cycling.
+    s.timeline.refresh();
+    await s.respond([row('p0')], 'A');
+    expect(s.calls().at(-1)).toEqual(['current', 'B']);
+    await s.respond([row('p2')], null);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('p0'), row('p1'), row('p2')], latest: 'fresh', earlier: null, refreshing: false,
+    });
+  });
+
+  test('silent head 413 does not swallow a manual Refresh queued while that poll was in flight', async () => {
+    const s = stand();
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('a')]);
+
+    // Silent poll starts, user clicks Refresh, then silent poll returns 413.
+    s.advance();
+    expect(s.calls()).toHaveLength(2);
+    s.timeline.refresh();
+    expect(s.lastView()).toMatchObject({ refreshing: true });
+    await s.fail(413);
+    expect(s.calls()).toHaveLength(3);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('a')], latest: 'too-large', earlier: null, refreshing: true });
+    await s.respond([row('b')]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('b')], latest: 'fresh', earlier: null, refreshing: false });
+    expect(s.timers.size).toBe(1);
+
+    // If the queued manual Refresh itself returns 413, it settles cleanly with polling paused.
+    s.advance();
+    s.timeline.refresh();
+    await s.fail(413);
+    expect(s.calls()).toHaveLength(5);
+    await s.fail(413);
+    expect(s.calls()).toHaveLength(5);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('b')], latest: 'too-large', earlier: null, refreshing: false });
+    expect(s.timers.size).toBe(0);
+  });
+
+  test('manual Refresh retries unavailable immediately and serializes with an in-flight silent poll', async () => {
+    const s = stand();
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.fail();
+    expect(s.lastView()).toEqual({ kind: 'unavailable', refreshing: false });
+    expect(s.timers.size).toBe(1);
+
+    s.timeline.refresh();
+    expect(s.timers.size).toBe(0);
+    expect(s.lastView()).toEqual({ kind: 'unavailable', refreshing: true });
+    expect(s.calls()).toEqual([['current', null], ['current', null]]);
+    await s.respond([row('a')]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('a')], latest: 'fresh', earlier: null, refreshing: false });
+
+    // Start a silent 5s poll, then click Refresh before it returns.
+    s.advance();
+    expect(s.calls()).toHaveLength(3);
+    expect(s.lastView()).toMatchObject({ refreshing: false });
+    s.timeline.refresh();
+    s.timeline.refresh();
+    expect(s.calls()).toHaveLength(3);
+    expect(s.lastView()).toMatchObject({ refreshing: true });
+    await s.respond([row('stale')]);
+    expect(s.calls()).toHaveLength(4);
+    expect(s.lastView()).toMatchObject({ rows: [row('stale')], refreshing: true });
+    await s.respond([row('fresh')]);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('fresh')], latest: 'fresh', earlier: null, refreshing: false });
   });
 
   test('a fresh page replaces rows in the same recent window while keeping the older window', async () => {
-    const s = stand();
+    const s = stand(1);
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.respond([row('removed')], 'recent');
-    s.timeline.loadEarlier();
     await s.respond([row('earlier')], 'earlier');
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('removed'), row('earlier')], latest: 'fresh', earlier: 'capped', refreshing: false,
+    });
     s.advance();
     await s.respond([], 'recent');
-    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('earlier')], latest: 'fresh', earlier: 'idle' });
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('earlier')], latest: 'fresh', earlier: 'capped', refreshing: false });
   });
 
   test('active rows become unknown when they fall beyond the refreshed window', async () => {
-    const s = stand();
+    const s = stand(1);
     const boundary = row('boundary', 'running');
     const running = { ...row('running', 'running'), startedAt: 1_700_000_000_123 };
     const launching = { ...row('launching', 'launching'), startedAt: 1_700_000_000_001 };
@@ -236,7 +445,6 @@ describe('timeline frame lifecycle', () => {
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.respond([boundary, running, launching, ...finished], 'recent');
-    s.timeline.loadEarlier();
     await s.respond([older], 'earlier');
 
     const newest = row('newest', 'running');
@@ -244,7 +452,7 @@ describe('timeline frame lifecycle', () => {
     s.advance();
     await s.respond([newest, settledBoundary], 'before-boundary');
     expect(s.lastView()).toEqual({
-      kind: 'ready', latest: 'fresh', earlier: 'idle',
+      kind: 'ready', latest: 'fresh', earlier: 'capped', refreshing: false,
       rows: [newest, settledBoundary, { ...running, status: 'unknown' }, { ...launching, status: 'unknown' }, ...finished, older],
     });
 
@@ -252,24 +460,59 @@ describe('timeline frame lifecycle', () => {
     s.advance();
     await s.respond([newest, settledBoundary, settledRunning], 'before-running');
     expect(s.lastView()).toEqual({
-      kind: 'ready', latest: 'fresh', earlier: 'idle',
+      kind: 'ready', latest: 'fresh', earlier: 'capped', refreshing: false,
       rows: [newest, settledBoundary, settledRunning, { ...launching, status: 'unknown' }, ...finished, older],
     });
   });
 
-  test('restores the new cursor after a disjoint refresh so new intervening history is reachable', async () => {
-    const s = stand();
+  test('resets auto-load cap after a disjoint refresh and walks the new intervening history', async () => {
+    const s = stand(1);
     s.timeline.setVisible(true);
     s.timeline.setSession('current');
     await s.respond([], 'old-head', ['msg_old_boundary']);
-    s.timeline.loadEarlier();
     await s.respond([row('oldest')], 'old-tail');
+    expect(s.lastView()).toMatchObject({ rows: [row('oldest')], earlier: 'capped' });
+
     s.advance();
     await s.respond([row('latest')], 'fresh-head', ['msg_latest', 'msg_new_boundary']);
-    expect(s.lastView()).toMatchObject({ rows: [row('latest')] });
-    s.timeline.loadEarlier();
     expect(s.calls().at(-1)).toEqual(['current', 'fresh-head']);
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('latest')], latest: 'fresh', earlier: 'loading', refreshing: false,
+    });
     await s.respond([row('between')], 'bridged');
-    expect(s.lastView()).toMatchObject({ rows: [row('latest'), row('between')] });
+    expect(s.lastView()).toEqual({
+      kind: 'ready', rows: [row('latest'), row('between')], latest: 'fresh', earlier: 'capped', refreshing: false,
+    });
+  });
+
+  test('derives header Refresh status controls and busy state without flickering on settled views', () => {
+    expect(statusControlsForView({ kind: 'no-session' })).toEqual([]);
+    expect(isTimelineBusy({ kind: 'no-session' })).toBe(false);
+    expect(statusControlsForView({ kind: 'loading' })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
+    ]);
+    expect(statusControlsForView({ kind: 'unavailable', refreshing: false })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: false },
+    ]);
+    expect(statusControlsForView({ kind: 'unavailable', refreshing: true })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
+    ]);
+    expect(statusControlsForView({ kind: 'too-large', refreshing: false })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: false },
+    ]);
+    expect(statusControlsForView({ kind: 'too-large', refreshing: true })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
+    ]);
+    expect(statusControlsForView({ kind: 'ready', rows: [], latest: 'fresh', earlier: 'loading', refreshing: false })).toEqual([
+      { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
+    ]);
+    for (const earlier of [null, 'capped', 'failed', 'too-large'] as const) {
+      expect(statusControlsForView({ kind: 'ready', rows: [row('a')], latest: 'fresh', earlier, refreshing: false })).toEqual([
+        { kind: 'button', id: 'refresh', label: 'Refresh', disabled: false },
+      ]);
+      expect(statusControlsForView({ kind: 'ready', rows: [row('a')], latest: 'fresh', earlier, refreshing: true })).toEqual([
+        { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
+      ]);
+    }
   });
 });

@@ -87,14 +87,8 @@
       .precise-time { padding-inline-start: .45rem; padding-block-end: .3rem; }
       .missing-time { padding-block: .2rem; }
       .task-action { justify-self: end; }
-      .paging {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        column-gap: .3rem;
-        margin-block-start: .35rem;
-      }
-      .notice-area [aria-disabled="true"], .paging [aria-disabled="true"] { color: var(--oc-muted); cursor: wait; }
+      .paging { margin-block-start: .35rem; }
+      .notice-area [aria-disabled="true"] { color: var(--oc-muted); cursor: wait; }
       @media (pointer: coarse) {
         .task { min-block-size: max(44px, 3.143rem); }
         .task-clock summary { min-block-size: max(36px, 2.571rem); padding-block: .6rem; }
@@ -109,11 +103,10 @@
     <main id="timeline">
       <div class="notice-area" data-message>
         <p class="note" id="notice" role="status">Loading agent tasks</p>
-        <div id="retry-latest" hidden></div>
+        <div id="refresh-fallback" hidden></div>
       </div>
       <ol class="tasks" role="list" aria-label="Agent tasks"></ol>
       <div class="paging" hidden>
-        <div id="load-earlier"></div>
         <p class="note" id="paging-note" role="status"></p>
       </div>
     </main>
