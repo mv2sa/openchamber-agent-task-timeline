@@ -9,21 +9,12 @@ permissions:
   issues: write
   pull-requests: read
 
-concurrency:
-  group: >-
-    issue-triage-${{
-      (!github.event.issue.pull_request &&
-        (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))
-      && github.event.issue.number || github.run_id
-    }}
-  cancel-in-progress: false
-
 jobs:
   triage:
     if: >-
       !github.event.issue.pull_request &&
       (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage '))
-    uses: mv2sa/.github/.github/workflows/issue-triage.yml@a569450df3f5dcd1d40a1ab26ad06e11360028fe
+    uses: mv2sa/.github/.github/workflows/issue-triage.yml@6d2d0dad074f1f7da3a2779ee0d2195febfa0d25
     with:
       issue-number: ${{ github.event.issue.number }}
       commenter: ${{ github.event.comment.user.login }}
