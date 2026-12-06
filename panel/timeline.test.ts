@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { TimelineRow, TimelineSnapshot } from '../contract.ts';
 import {
+  agentInstanceNumbers,
   createTimeline,
   isTimelineBusy,
   readSnapshot,
   readTimelineResponse,
+  rowKey,
   statusControlsForView,
   type TimelineView,
 } from './timeline.ts';
@@ -514,5 +516,66 @@ describe('timeline frame lifecycle', () => {
         { kind: 'button', id: 'refresh', label: 'Refresh', disabled: true },
       ]);
     }
+  });
+});
+
+describe('agent instance numbering', () => {
+  const call = (messageId: string, callId: string, agent: string | null, childSessionId: string | null): TimelineRow => ({
+    messageId, callId, agent, description: null, startedAt: null, childSessionId, status: 'completed',
+  });
+
+  test('omits numbers for single invocations and unlinked calls', () => {
+    const rows = [
+      call('msg_3', 'call_3', 'reviewer', null),
+      call('msg_2', 'call_2', 'reviewer', 'ses_rev1'),
+      call('msg_1', 'call_1', 'explorer', 'ses_exp1'),
+    ];
+    expect([...agentInstanceNumbers(rows).entries()]).toEqual([]);
+  });
+
+  test('assigns the same (1) to reused child sessions and distinct chronological numbers across sessions', () => {
+    const r3 = call('msg_4', 'call_4', 'reviewer', 'ses_rev1');
+    const r2 = call('msg_3', 'call_3', 'reviewer', 'ses_rev2');
+    const r1 = call('msg_2', 'call_2', 'reviewer', 'ses_rev1');
+    const solo = call('msg_1', 'call_1', 'explorer', 'ses_exp1');
+    const numbers = agentInstanceNumbers([r3, r2, r1, solo]);
+    expect(numbers.get(rowKey(r1))).toBe(1);
+    expect(numbers.get(rowKey(r2))).toBe(2);
+    expect(numbers.get(rowKey(r3))).toBe(1);
+    expect(numbers.has(rowKey(solo))).toBe(false);
+  });
+
+  test('numbers reused single-session calls as (1) and preserves forward order inside one message', () => {
+    const revNewest = call('msg_3', 'call_5', 'reviewer', 'ses_rev1');
+    const revOlder = call('msg_2', 'call_4', 'reviewer', 'ses_rev1');
+    const expFollowUp = call('msg_2', 'call_3', 'explorer', 'ses_exp1');
+    const expFirst = call('msg_1', 'call_1', 'explorer', 'ses_exp1');
+    const expSecond = call('msg_1', 'call_2', 'explorer', 'ses_exp2');
+    const numbers = agentInstanceNumbers([revNewest, revOlder, expFollowUp, expFirst, expSecond]);
+    expect(numbers.get(rowKey(revOlder))).toBe(1);
+    expect(numbers.get(rowKey(revNewest))).toBe(1);
+    expect(numbers.get(rowKey(expFirst))).toBe(1);
+    expect(numbers.get(rowKey(expSecond))).toBe(2);
+    expect(numbers.get(rowKey(expFollowUp))).toBe(1);
+  });
+
+  test('groups unnamed calls under Unknown agent when reused and ignores unlinked siblings', () => {
+    const unlinked = call('msg_3', 'call_3', null, null);
+    const newer = call('msg_2', 'call_2', null, 'ses_u1');
+    const older = call('msg_1', 'call_1', null, 'ses_u1');
+    const numbers = agentInstanceNumbers([unlinked, newer, older]);
+    expect(numbers.has(rowKey(unlinked))).toBe(false);
+    expect(numbers.get(rowKey(newer))).toBe(1);
+    expect(numbers.get(rowKey(older))).toBe(1);
+  });
+
+  test('keeps numbering deterministic across interleaved messageIds and per displayed agent name', () => {
+    const m2First = call('msg_2', 'call_a', 'reviewer', 'ses_r2');
+    const m1First = call('msg_1', 'call_b', 'reviewer', 'ses_r1');
+    const m2Second = call('msg_2', 'call_c', 'reviewer', 'ses_r1');
+    const numbers = agentInstanceNumbers([m2First, m1First, m2Second]);
+    expect(numbers.get(rowKey(m1First))).toBe(1);
+    expect(numbers.get(rowKey(m2First))).toBe(2);
+    expect(numbers.get(rowKey(m2Second))).toBe(1);
   });
 });

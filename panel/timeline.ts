@@ -10,6 +10,51 @@ const isOptionalText = (value: unknown): value is string | null => value === nul
 
 export const rowKey = ({ messageId, callId }: TimelineRow): string => JSON.stringify([messageId, callId]);
 
+// Numbers linked calls per displayed agent name when that agent name has more
+// than one linked call, so rows sharing a child session show the same (N).
+export function agentInstanceNumbers(rows: readonly TimelineRow[]): Map<string, number> {
+  const byMessage: TimelineRow[][] = [];
+  const messageGroups = new Map<string, TimelineRow[]>();
+  for (const row of rows) {
+    let group = messageGroups.get(row.messageId);
+    if (!group) {
+      group = [];
+      messageGroups.set(row.messageId, group);
+      byMessage.push(group);
+    }
+    group.push(row);
+  }
+  const counts = new Map<string, number>();
+  const numbers = new Map<string, Map<string, number>>();
+  // Rows arrive newest-message-first, while tool calls inside one message are
+  // already in chronological order. Walk oldest message first so instance (1)
+  // stays anchored to the first-spawned child session for each agent name.
+  for (let index = byMessage.length - 1; index >= 0; index -= 1) {
+    for (const row of byMessage[index]!) {
+      if (!row.childSessionId) continue;
+      const agent = row.agent || 'Unknown agent';
+      counts.set(agent, (counts.get(agent) ?? 0) + 1);
+      let sessions = numbers.get(agent);
+      if (!sessions) {
+        sessions = new Map();
+        numbers.set(agent, sessions);
+      }
+      if (!sessions.has(row.childSessionId)) {
+        sessions.set(row.childSessionId, sessions.size + 1);
+      }
+    }
+  }
+  const result = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.childSessionId) continue;
+    const agent = row.agent || 'Unknown agent';
+    if ((counts.get(agent) ?? 0) <= 1) continue;
+    const number = numbers.get(agent)?.get(row.childSessionId);
+    if (number !== undefined) result.set(rowKey(row), number);
+  }
+  return result;
+}
+
 export function readSnapshot(body: string): TimelineSnapshot {
   const value: unknown = JSON.parse(body);
   if (!isRecord(value) || !Array.isArray(value.rows) || !Array.isArray(value.messageIds)
