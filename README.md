@@ -28,7 +28,7 @@ Both recordings use a synthetic chat in stock OpenChamber 2.8.0 with OpenCode 2.
 
 - Open **Work Status → Agent tasks**. On a phone, open the workspace drawer first.
 - Select a timestamp to see milliseconds and the time zone. If OpenCode didn't record the start, the row says **Invocation time unknown**.
-- Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. The panel can't jump to the original tool row in the parent chat.
+- Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. The panel can't jump to the original tool row in the parent chat. When the same agent name has more than one linked call, a numbered suffix such as **reviewer (1)** identifies rows that share the same child chat.
 - Opening **Agent tasks** automatically loads earlier calls in the current chat up to the auto-load limit. Choose **Refresh** to reload immediately or retry after an error.
 
 A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls.

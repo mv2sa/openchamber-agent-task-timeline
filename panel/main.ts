@@ -1,7 +1,7 @@
 import { HostRequestError, clampStatusSectionHeight, connectHost } from '@openchamber/sdk';
 import { applyHostReady, mountBadge, mountButton, type BadgeProps } from '@openchamber/sdk/ui';
 import type { TaskStatus, TimelineRow, TimelineSnapshot } from '../contract.ts';
-import { createTimeline, isTimelineBusy, readTimelineResponse, rowKey, statusControlsForView, type TimelineView } from './timeline.ts';
+import { agentInstanceNumbers, createTimeline, isTimelineBusy, readTimelineResponse, rowKey, statusControlsForView, type TimelineView } from './timeline.ts';
 
 const STATUS_BADGES: Record<TaskStatus, BadgeProps> = {
   launching: { label: 'Launching', tone: 'info' },
@@ -36,6 +36,12 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
   const heading = node('div', 'task-heading');
   const name = node('strong', 'agent');
   name.dir = 'auto';
+  const nameText = node('span', 'agent-name');
+  const instanceSpace = document.createTextNode('');
+  const instanceTag = node('bdi', 'agent-instance');
+  instanceTag.dir = 'ltr';
+  instanceTag.hidden = true;
+  name.append(nameText, instanceSpace, instanceTag);
   const status = node('div', 'task-status');
   const statusLabel = node('span', 'visually-hidden');
   statusLabel.textContent = 'Status: ';
@@ -60,6 +66,7 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
   const action = node('div', 'task-action');
 
   let task: TimelineRow | undefined;
+  let displayedInstance: number | null = null;
   let formattedLocale: string | undefined;
   let opening = false;
   const button = mountButton(action, {
@@ -82,9 +89,14 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
 
   return {
     item,
-    update(row: TimelineRow, times: ReturnType<typeof timeFormats>) {
+    update(row: TimelineRow, times: ReturnType<typeof timeFormats>, instance: number | null) {
       if (!task || task.agent !== row.agent) {
-        setText(name, row.agent || 'Unknown agent');
+        setText(nameText, row.agent || 'Unknown agent');
+      }
+      if (!task || displayedInstance !== instance) {
+        instanceSpace.data = instance === null ? '' : ' ';
+        instanceTag.hidden = instance === null;
+        setText(instanceTag, instance === null ? '' : `(${instance})`);
       }
       if (!task || task.description !== row.description) {
         description.hidden = !row.description;
@@ -106,13 +118,15 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
         }
         formattedLocale = times.locale;
       }
-      if (!task || task.agent !== row.agent || task.childSessionId !== row.childSessionId) {
+      if (!task || task.agent !== row.agent || task.childSessionId !== row.childSessionId || displayedInstance !== instance) {
         if (row.childSessionId) {
-          chatButton.setAttribute('aria-label', row.agent ? `Open chat for ${row.agent}` : 'Open chat for this task');
+          const suffix = instance === null ? '' : ` (${instance})`;
+          chatButton.setAttribute('aria-label', row.agent ? `Open chat for ${row.agent}${suffix}` : `Open chat for this task${suffix}`);
           if (action.parentElement !== footer) footer.append(action);
         } else action.remove();
       }
       task = row;
+      displayedInstance = instance;
     },
     dispose() {
       badge.dispose();
@@ -282,6 +296,7 @@ function mountPanel() {
   }
 
   function renderRows(rows: readonly TimelineRow[]): void {
+    const instances = agentInstanceNumbers(rows);
     const keys = new Set(rows.map(rowKey));
     for (const [key, task] of tasks) {
       if (!keys.has(key)) {
@@ -306,7 +321,7 @@ function mountPanel() {
         });
         tasks.set(key, task);
       }
-      task.update(row, times);
+      task.update(row, times, instances.get(key) ?? null);
       if (task.item !== position) list.insertBefore(task.item, position);
       position = task.item.nextElementSibling;
     }
