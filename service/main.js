@@ -98,14 +98,14 @@ function projectTimeline(page, parent, firstPage, childrenValue, activeValue, ex
       continue;
     if (!messageId || !Array.isArray(message.content))
       throw new Error("invalid assistant");
-    for (const value2 of message.content) {
-      const item = object(value2);
+    for (const value of message.content) {
+      const item = object(value);
       if (item?.type !== "tool" || item.name !== "subagent" && item.name !== "task")
         continue;
       const state = object(item.state);
       const input = object(state?.input);
       const metadata = object(state?.metadata);
-      const references = [...new Set([id(metadata?.sessionID, "ses"), id(input?.sessionID, "ses"), id(input?.task_id, "ses")].filter((value3) => value3 !== null))];
+      const references = [...new Set([id(metadata?.sessionID, "ses"), id(input?.sessionID, "ses"), id(input?.task_id, "ses")].filter((value) => value !== null))];
       for (const reference of references)
         counts.set(reference, (counts.get(reference) ?? 0) + 1);
       const callId = typeof item.id === "string" && item.id.length > 0 && item.id.length <= 200 ? item.id : null;
@@ -156,7 +156,7 @@ function projectTimeline(page, parent, firstPage, childrenValue, activeValue, ex
     if (!firstPage || !active || !child || counts.get(child) !== 1 || !childInfo || childInfo.invalidLifecycle || row.startedAt === null || childInfo.created < row.startedAt)
       continue;
     const matches = reports.get(child) ?? [];
-    if (matches.length > 1 || matches.some((report2) => report2.at < row.startedAt))
+    if (matches.length > 1 || matches.some((report) => report.at < row.startedAt))
       continue;
     const report = matches[0];
     const isActive = object(active?.[child])?.type === "running";
@@ -307,9 +307,9 @@ http.createServer((req, res) => {
       listed = new Set(parsePage(children, 50).data.map((value) => ownedChildId(value, session)));
     } catch {}
     const extra = [];
-    await visitUntil(preliminary.childRefs.filter((id2) => !listed.has(id2)), deadline, async (id2) => {
-      const res2 = await read(`/api/session/${id2}`, {}, deadline).catch(() => null);
-      extra.push(...readChild(res2, id2, session));
+    await visitUntil(preliminary.childRefs.filter((id) => !listed.has(id)), deadline, async (id) => {
+      const res = await read(`/api/session/${id}`, {}, deadline).catch(() => null);
+      extra.push(...readChild(res, id, session));
     });
     const { rows, nextCursor, messageIds, proofs } = projectTimeline(page, session, firstPage, children, active, extra);
     await visitUntil(proofs, deadline, async (proof) => {
