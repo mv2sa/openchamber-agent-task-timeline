@@ -14,15 +14,19 @@ The GitHub repository ships the built panel and service. Installing needs no Bun
 
 ## Demos
 
-Both recordings use a synthetic chat in stock OpenChamber 2.8.0 with OpenCode 2.4.2. The phone view uses browser emulation.
+These recordings show Agent Task Timeline 0.2.1 in stock OpenChamber 2.9.0 with OpenCode 2.4.4, using an isolated synthetic chat. The phone view uses browser emulation. Loading pauses are slowed for readability; they are not performance measurements.
 
 ### Desktop web
 
-![OpenChamber shows agent names in chat and invocation times and status in Work Status](docs/demos/desktop.gif)
+Open Work Status to load earlier calls automatically. Both **review (1)** rows point to the same child chat; **review (2)** points to a different one. Expand a timestamp to see milliseconds and the time zone, or choose **Refresh** to check for updates.
+
+![Agent Task Timeline on desktop automatically loads earlier calls, numbers reused review chats, reveals a precise timestamp, and refreshes the results](docs/demos/desktop.gif)
 
 ### Mobile web
 
-<img src="docs/demos/mobile.gif" alt="OpenChamber on a phone shows the Agent tasks section in the workspace drawer" width="390">
+Open the workspace drawer to see the same timeline. Tap **Open chat** on a task to jump to its child conversation.
+
+<img src="docs/demos/mobile.gif" alt="Agent Task Timeline on mobile auto-loads older calls, distinguishes reused child chats, refreshes the timeline, and opens a child conversation" width="390">
 
 ## Use the timeline
 
