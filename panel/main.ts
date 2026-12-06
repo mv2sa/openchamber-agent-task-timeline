@@ -1,7 +1,7 @@
-import { clampStatusSectionHeight, connectHost } from '@openchamber/sdk';
+import { HostRequestError, clampStatusSectionHeight, connectHost } from '@openchamber/sdk';
 import { applyHostReady, mountBadge, mountButton, type BadgeProps } from '@openchamber/sdk/ui';
 import type { TaskStatus, TimelineRow, TimelineSnapshot } from '../contract.ts';
-import { createTimeline, readTimelineResponse, rowKey, type TimelineView } from './timeline.ts';
+import { createTimeline, isTimelineBusy, readTimelineResponse, rowKey, statusControlsForView, type TimelineView } from './timeline.ts';
 
 const STATUS_BADGES: Record<TaskStatus, BadgeProps> = {
   launching: { label: 'Launching', tone: 'info' },
@@ -132,34 +132,92 @@ function mountPanel() {
 
   const list = root.querySelector<HTMLOListElement>('.tasks')!;
   const noticeArea = root.querySelector<HTMLElement>('.notice-area')!;
-  const retrySlot = noticeArea.querySelector<HTMLElement>('#retry-latest')!;
+  const refreshSlot = noticeArea.querySelector<HTMLElement>('#refresh-fallback')!;
   const paging = root.querySelector<HTMLElement>('.paging')!;
   const pagingNotice = paging.querySelector<HTMLElement>('#paging-note')!;
-  const loadSlot = paging.querySelector<HTMLElement>('#load-earlier')!;
   const host = connectHost();
   const tasks = new Map<string, ReturnType<typeof mountTask>>();
   let times = timeFormats('en');
   let view: TimelineView = { kind: 'loading' };
   let requestedHeight: number | undefined;
   let ready = false;
+  let wasVisible = false;
+  let disposed = false;
   let mobileWorkStatus = false;
+  const CONTROL_RETRY_COOLDOWN_MS = 5_000;
+  let supportsStatusControls = false;
+  let statusControlsUnsupported = false;
+  let headerControlsActive = false;
+  let publishedControlKey: string | null = null;
+  let failedControlKey: string | null = null;
+  let controlRetryAfter = 0;
+  let controlSyncSeq = 0;
+  let lastDirectory: string | null | undefined;
 
   const timeline = createTimeline(read, (next) => {
-    const finishedPaging = view.kind === 'ready' && view.earlier === 'loading'
-      && next.kind === 'ready' && (next.earlier === 'idle' || next.earlier === null);
     view = next;
-    render(finishedPaging);
+    render();
     if (next.kind === 'loading') window.scrollTo(0, 0);
   });
-  const load = mountButton(loadSlot, {
-    label: 'Load earlier', variant: 'outline', size: 'sm', onClick: timeline.loadEarlier,
+  const uncontrol = host.onStatusControl((event) => {
+    if (event.id === 'refresh' && !isTimelineBusy(view)) timeline.refresh();
   });
-  const loadButton = loadSlot.querySelector('button')!;
-  const retry = mountButton(retrySlot, {
-    label: 'Retry', variant: 'outline', size: 'sm', onClick: timeline.retryLatest,
+  const refreshFallback = mountButton(refreshSlot, {
+    label: 'Refresh', variant: 'outline', size: 'sm',
+    onClick: () => {
+      if (!isTimelineBusy(view)) timeline.refresh();
+    },
   });
-  const retryButton = retrySlot.querySelector('button')!;
-  retryButton.setAttribute('aria-label', 'Retry loading recent agent tasks');
+  const refreshButton = refreshSlot.querySelector('button')!;
+  refreshButton.setAttribute('aria-label', 'Refresh agent tasks');
+
+  function controlKeyFor(current: TimelineView): string {
+    if (current.kind === 'no-session') return 'none';
+    return isTimelineBusy(current) ? 'refresh:disabled' : 'refresh:enabled';
+  }
+
+  function invalidateHeaderControls(repaint = true) {
+    publishedControlKey = null;
+    failedControlKey = null;
+    controlRetryAfter = 0;
+    controlSyncSeq += 1;
+    if (headerControlsActive) {
+      headerControlsActive = false;
+      if (repaint) render(false);
+    }
+  }
+
+  function syncStatusControls(force = false) {
+    if (disposed || !ready || document.hidden || !supportsStatusControls) return;
+    const nextKey = controlKeyFor(view);
+    if (!force && publishedControlKey === nextKey) return;
+    if (!force && failedControlKey === nextKey && Date.now() < controlRetryAfter) return;
+    publishedControlKey = nextKey;
+    failedControlKey = null;
+    const seq = ++controlSyncSeq;
+    void host.setStatusControls(statusControlsForView(view)).then(() => {
+      if (disposed || seq !== controlSyncSeq) return;
+      controlRetryAfter = 0;
+      if (!headerControlsActive) {
+        headerControlsActive = true;
+        render(false);
+      }
+    }, (error) => {
+      if (disposed || seq !== controlSyncSeq) return;
+      publishedControlKey = null;
+      if (error instanceof HostRequestError && error.code === 'UNSUPPORTED') {
+        statusControlsUnsupported = true;
+        supportsStatusControls = false;
+      } else {
+        failedControlKey = nextKey;
+        controlRetryAfter = Date.now() + CONTROL_RETRY_COOLDOWN_MS;
+      }
+      if (headerControlsActive) {
+        headerControlsActive = false;
+        render(false);
+      }
+    });
+  }
 
   async function read(sessionId: string, cursor: string | null): Promise<TimelineSnapshot> {
     const result = await host.serviceRequest({
@@ -168,48 +226,62 @@ function mountPanel() {
     return readTimelineResponse(result);
   }
 
-  function render(finishedPaging = false) {
+  function render(syncControls = true) {
     const rows = view.kind === 'ready' ? view.rows : [];
     const earlier = view.kind === 'ready' ? view.earlier : null;
     const latest = view.kind === 'ready' ? view.latest : null;
-    const retrying = view.kind === 'too-large' ? view.retrying : latest === 'retrying';
-    const tooLarge = view.kind === 'too-large' || latest === 'too-large' || retrying;
+    const refreshing = view.kind !== 'no-session' && view.kind !== 'loading' && view.refreshing;
+    const tooLarge = view.kind === 'too-large' || latest === 'too-large';
     const stale = latest === 'failed';
-    const message = retrying ? 'Retrying recent messages'
-      : tooLarge ? (view.kind === 'ready' ? 'The recent messages are too large to refresh. Showing the last results.'
-        : 'The recent messages are too large to load agent tasks.')
-      : view.kind === 'no-session' ? 'Open a chat to see its agent tasks.'
+    const loadingEarlierOnly = view.kind === 'ready' && latest === 'fresh' && rows.length === 0 && earlier === 'loading';
+    const message = view.kind === 'no-session' ? 'Open a chat to see its agent tasks.'
       : view.kind === 'loading' ? 'Loading agent tasks'
-      : view.kind === 'unavailable' ? 'Agent tasks unavailable. Retrying.'
-      : stale ? 'Could not refresh. Showing the last results.'
+      : view.kind === 'too-large' ? (refreshing ? 'Retrying recent messages' : 'The recent messages are too large to load agent tasks.')
+      : view.kind === 'unavailable' ? (refreshing ? 'Refreshing agent tasks' : 'Agent tasks unavailable. Retrying.')
+      : tooLarge ? (refreshing ? 'Retrying recent messages' : 'The recent messages are too large to refresh. Showing the last results.')
+      : stale ? (refreshing ? 'Refreshing agent tasks' : 'Could not refresh. Showing the last results.')
       : rows.length ? ''
-      : earlier ? 'No agent tasks in the loaded messages.' : 'No agent tasks in this chat.';
-    const focusEarlier = finishedPaging && document.activeElement === loadButton;
-    const focusAfterRetry = !tooLarge && document.activeElement === retryButton;
-    const firstNewRow = renderRows(rows);
+      : loadingEarlierOnly ? 'Loading earlier tasks'
+      : earlier ? 'No agent tasks in the loaded messages.'
+      : 'No agent tasks in this chat.';
+
+    const showFallbackRefresh = view.kind !== 'no-session' && !headerControlsActive;
+    const busy = isTimelineBusy(view);
+    const moveFocusFromFallback = !showFallbackRefresh && document.activeElement === refreshButton;
+
+    renderRows(rows);
 
     setText(notice, message);
-    noticeArea.toggleAttribute('data-message', Boolean(message));
-    if (stale || (tooLarge && !retrying) || view.kind === 'unavailable') notice.dataset.tone = 'warning';
+    noticeArea.toggleAttribute('data-message', Boolean(message) || showFallbackRefresh);
+    if (!refreshing && (stale || tooLarge || view.kind === 'unavailable')) notice.dataset.tone = 'warning';
     else delete notice.dataset.tone;
-    retrySlot.hidden = !tooLarge;
-    retryButton.setAttribute('aria-disabled', String(retrying));
-    paging.hidden = earlier === null;
-    loadButton.setAttribute('aria-disabled', String(earlier === 'loading'));
-    setText(pagingNotice, earlier === 'loading' ? 'Loading earlier tasks'
+
+    refreshSlot.hidden = !showFallbackRefresh;
+    refreshButton.setAttribute('aria-disabled', String(busy));
+
+    const pagingMessage = loadingEarlierOnly ? ''
+      : earlier === 'loading' ? 'Loading earlier tasks'
+      : earlier === 'capped' ? 'Older messages beyond the auto-load limit are not shown.'
       : earlier === 'too-large' ? 'The earlier messages are too large to load.'
-      : earlier === 'failed' ? 'Could not load earlier tasks. Try again.' : '');
-    if (focusEarlier || focusAfterRetry) {
-      const target = focusAfterRetry ? (message ? notice : list.firstElementChild ?? notice)
-        : firstNewRow ?? (earlier === null ? list.lastElementChild ?? notice : null);
+      : earlier === 'failed' ? 'Could not load earlier tasks. Refresh to try again.'
+      : '';
+    paging.hidden = !pagingMessage;
+    setText(pagingNotice, pagingMessage);
+    if (earlier === 'failed' || earlier === 'too-large') pagingNotice.dataset.tone = 'warning';
+    else delete pagingNotice.dataset.tone;
+
+    if (moveFocusFromFallback) {
+      const target = message ? notice : list.firstElementChild ?? notice;
       if (target instanceof HTMLElement) {
         target.tabIndex = -1;
         target.focus();
       }
     }
+
+    if (syncControls) syncStatusControls();
   }
 
-  function renderRows(rows: readonly TimelineRow[]): HTMLLIElement | undefined {
+  function renderRows(rows: readonly TimelineRow[]): void {
     const keys = new Set(rows.map(rowKey));
     for (const [key, task] of tasks) {
       if (!keys.has(key)) {
@@ -217,7 +289,6 @@ function mountPanel() {
         tasks.delete(key);
       }
     }
-    let firstNewRow: HTMLLIElement | undefined;
     let position = list.firstElementChild;
     for (const row of rows) {
       const key = rowKey(row);
@@ -234,13 +305,11 @@ function mountPanel() {
           if (showDrawerHint) await host.toast({ kind: 'info', message: 'Child chat selected. Close Work Status to see it.' }).catch(() => undefined);
         });
         tasks.set(key, task);
-        firstNewRow ??= task.item;
       }
       task.update(row, times);
       if (task.item !== position) list.insertBefore(task.item, position);
       position = task.item.nextElementSibling;
     }
-    return firstNewRow;
   }
 
   function syncHeight() {
@@ -253,38 +322,60 @@ function mountPanel() {
 
   const resize = new ResizeObserver(syncHeight);
   const onVisibility = () => {
-    timeline.setVisible(ready && !document.hidden);
+    const nextVisible = ready && !document.hidden;
+    if (nextVisible && !wasVisible) invalidateHeaderControls(false);
+    wasVisible = nextVisible;
+    timeline.setVisible(nextVisible);
+    syncStatusControls();
     syncHeight();
   };
   const unready = host.onReady((context) => {
     applyHostReady(context, document.documentElement);
     mobileWorkStatus = context.surface === 'status' && (context.device?.formFactor === 'phone' || context.device?.formFactor === 'tablet');
+    const nextSupportsControls = !statusControlsUnsupported && context.features?.statusControls === true;
+    const controlsSupportChanged = nextSupportsControls !== supportsStatusControls;
+    supportsStatusControls = nextSupportsControls;
+    if (controlsSupportChanged) invalidateHeaderControls(ready);
     const locale = new Intl.Locale(context.locale || 'en');
     if (locale.baseName !== times.locale) {
       document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
       times = timeFormats(locale.baseName);
-      render();
+      render(false);
     }
     if (!ready) {
+      lastDirectory = context.directory;
+      timeline.setSession(context.session?.id ?? null);
       ready = true;
       resize.observe(root);
       onVisibility();
+    } else if (controlsSupportChanged) {
+      syncStatusControls(true);
     }
+  });
+  const undirectory = host.onDirectory((directory) => {
+    if (lastDirectory !== undefined && directory !== lastDirectory) {
+      invalidateHeaderControls(true);
+      syncStatusControls(true);
+    }
+    lastDirectory = directory;
   });
   const unsession = host.onSession((session) => timeline.setSession(session?.id ?? null));
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pageshow', onVisibility);
   window.addEventListener('pagehide', (event) => {
+    wasVisible = false;
     timeline.setVisible(false);
     if (event.persisted) return;
+    disposed = true;
     timeline.dispose();
     resize.disconnect();
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('pageshow', onVisibility);
+    uncontrol();
+    undirectory();
     unready();
     unsession();
-    load.dispose();
-    retry.dispose();
+    refreshFallback.dispose();
     host.dispose();
   });
 }
