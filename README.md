@@ -43,6 +43,11 @@ The extension has no settings of its own. Use **Work Status → Choose sections*
 
 OpenChamber runs the local service under the server user's account without a sandbox. Approve it only if you trust its code. The service uses OpenChamber's read-only OpenCode connection to check the selected chat and linked children. It returns task metadata to the panel, keeps no transcript log, and sends nothing to external services. It uses session access to open child chats. The extension does not run agents or change their settings.
 
+## My extensions
+
+- [OMOS queues](https://github.com/mv2sa/omos-queues) lets you reorder model fallbacks and review changes before saving.
+- [Codex reset forecast](https://github.com/mv2sa/openchamber-codex-reset-forecast) shows the odds of a global usage limit reset in the next 24 and 48 hours.
+
 ## Build from source
 
 ```sh
