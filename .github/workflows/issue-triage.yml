@@ -14,14 +14,18 @@ jobs:
     if: >-
       !github.event.issue.pull_request &&
       (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage '))
-    uses: mv2sa/.github/.github/workflows/issue-triage.yml@6d2d0dad074f1f7da3a2779ee0d2195febfa0d25
+    uses: mv2sa/.github/.github/workflows/issue-triage.yml@19e3459598ef951adcfd0ec604ebe71ac4eb49a6
     with:
       issue-number: ${{ github.event.issue.number }}
       commenter: ${{ github.event.comment.user.login }}
       author-association: ${{ github.event.comment.author_association }}
       comment-body: ${{ github.event.comment.body }}
+      models: ${{ vars.ISSUE_TRIAGE_MODELS }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      AZURE_API_KEY: ${{ secrets.AZURE_API_KEY }}
+      AZURE_RESOURCE_NAME: ${{ secrets.AZURE_RESOURCE_NAME }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     permissions:
       contents: read
       issues: write
