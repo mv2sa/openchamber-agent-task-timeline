@@ -14,6 +14,14 @@ The GitHub repository ships the built panel and service. Installing needs no Bun
 
 ## Demos
 
+### Agent Task Timeline 0.3.0 (Show call & Open chat)
+
+Captured in stock OpenChamber 2.11.0 (dark mode) with synthetic chat and timeline data. The phone view uses browser emulation.
+
+<img src="docs/demos/v0.3-desktop.png" alt="Agent Task Timeline 0.3.0 on desktop Work Status showing numbered reviewer instances with Show call and Open chat actions" width="320"> <img src="docs/demos/v0.3-mobile.png" alt="Agent Task Timeline 0.3.0 in the mobile Work Status drawer showing Show call and Open chat actions" width="360">
+
+### Recorded walkthroughs (0.2.1)
+
 These recordings show Agent Task Timeline 0.2.1 in stock OpenChamber 2.9.0 with OpenCode 2.4.4, using an isolated synthetic chat. The phone view uses browser emulation. Loading pauses are slowed for readability; they are not performance measurements.
 
 ### Desktop web
