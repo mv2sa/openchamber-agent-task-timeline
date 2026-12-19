@@ -4,7 +4,7 @@ See which agent a chat called, when the call started, and what happened. The age
 
 ## Install
 
-Requires OpenChamber 2.8.0 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
+Requires OpenChamber 2.11.0 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
 
 1. Open **Settings → Extensions**.
 2. Paste `https://github.com/mv2sa/openchamber-agent-task-timeline` into **Folder, ZIP, or URL** and choose **Add**.
@@ -32,16 +32,18 @@ Open the workspace drawer to see the same timeline. Tap **Open chat** on a task 
 
 - Open **Work Status → Agent tasks**. On a phone, open the workspace drawer first.
 - Select a timestamp to see milliseconds and the time zone. If OpenCode didn't record the start, the row says **Invocation time unknown**.
-- Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. The panel can't jump to the original tool row in the parent chat. When the same agent name has more than one linked call, a numbered suffix such as **reviewer (1)** identifies rows that share the same child chat.
-- Opening **Agent tasks** automatically loads earlier calls in the current chat up to the auto-load limit. Choose **Refresh** to reload immediately or retry after an error.
+- Choose **Show call** to scroll directly to the invocation message in the current chat. On a phone, close the workspace drawer to see it.
+- Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. When the same agent name has more than one linked call, a numbered suffix such as **reviewer (1)** identifies rows that share the same child chat.
+- When a chat runs OpenChamber workflows and the **See workflow runs** permission is enabled, **Workflow runs** appears below the agent task list with phase and agent progress. Choose **Open run** to jump to that run in the Workflows panel (or the phone Workflows tab).
+- Opening **Agent tasks** automatically loads earlier calls in the current chat up to the auto-load limit and reacts to session lifecycle updates while visible. Choose **Refresh** to reload immediately or retry after an error.
 
-A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls.
+A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls plus local session workflow runs.
 
 The extension has no settings of its own. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
 
 ## Permissions
 
-OpenChamber runs the local service under the server user's account without a sandbox. Approve it only if you trust its code. The service uses OpenChamber's read-only OpenCode connection to check the selected chat and linked children. It returns task metadata to the panel, keeps no transcript log, and sends nothing to external services. It uses session access to open child chats. The extension does not run agents or change their settings.
+OpenChamber runs the local service under the server user's account without a sandbox. Approve it only if you trust its code. The service uses OpenChamber's read-only OpenCode connection to check the selected chat and linked children. It returns task metadata to the panel, keeps no transcript log, and sends nothing to external services. It uses session access to open child chats or scroll to an invocation message, and optional read-only workflow access to show and open the session's workflow runs. The extension does not run agents or change their settings.
 
 ## My extensions
 

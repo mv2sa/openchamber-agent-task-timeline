@@ -1,13 +1,19 @@
 import { describe, expect, test } from 'bun:test';
+import type { GuestWorkflowRun, GuestWorkflowRunsSnapshot } from '@openchamber/sdk';
 import type { TimelineRow, TimelineSnapshot } from '../contract.ts';
 import {
+  WORKFLOW_STATE_BADGES,
   agentInstanceNumbers,
   createTimeline,
+  createWorkflowController,
+  formatWorkflowMeta,
   isTimelineBusy,
   readSnapshot,
   readTimelineResponse,
   rowKey,
+  shouldRefreshForLifecycle,
   statusControlsForView,
+  visibleWorkflowRuns,
   type TimelineView,
 } from './timeline.ts';
 
@@ -577,5 +583,188 @@ describe('agent instance numbering', () => {
     expect(numbers.get(rowKey(m1First))).toBe(1);
     expect(numbers.get(rowKey(m2First))).toBe(2);
     expect(numbers.get(rowKey(m2Second))).toBe(1);
+  });
+});
+
+describe('lifecycle-driven refresh and workflow runs', () => {
+  const workflowRun = (overrides: Partial<GuestWorkflowRun> = {}): GuestWorkflowRun => ({
+    id: 'run_1',
+    sessionId: 'ses_parent',
+    name: 'audit-routes',
+    description: 'Audit API routes',
+    state: 'running',
+    attempt: 1,
+    createdAt: 1_700_000_000_000,
+    startedAt: 1_700_000_001_000,
+    endedAt: null,
+    currentPhase: 'Audit',
+    phases: ['Find', 'Audit'],
+    agents: [
+      { index: 0, phase: 'Find', state: 'completed', sessionId: 'ses_w1', startedAt: 1_700_000_001_000, endedAt: 1_700_000_002_000 },
+      { index: 1, phase: 'Audit', state: 'running', sessionId: 'ses_w2', startedAt: 1_700_000_002_000, endedAt: null },
+      { index: 2, phase: 'Audit', state: 'queued', sessionId: null, startedAt: null, endedAt: null },
+    ],
+    agentsTotal: 3,
+    ...overrides,
+  });
+
+  test('matches lifecycle events for the active session or any linked child session only', () => {
+    const rows: TimelineRow[] = [
+      { ...row('reviewer'), childSessionId: 'ses_child1' },
+      { ...row('explorer'), childSessionId: null },
+    ];
+    expect(shouldRefreshForLifecycle(null, rows, { sessionId: 'ses_parent', phase: 'started' })).toBe(false);
+    expect(shouldRefreshForLifecycle('ses_parent', rows, { sessionId: 'ses_parent', phase: 'started' })).toBe(true);
+    expect(shouldRefreshForLifecycle('ses_parent', rows, { sessionId: 'ses_child1', phase: 'completed' })).toBe(true);
+    expect(shouldRefreshForLifecycle('ses_parent', rows, { sessionId: 'ses_other', phase: 'completed' })).toBe(false);
+  });
+
+  test('poke triggers an immediate silent head refresh without marking Refresh busy or overriding 413 pause', async () => {
+    const s = stand();
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    // Ignored while initial load is in flight.
+    s.timeline.poke();
+    expect(s.calls()).toEqual([['current', null]]);
+    await s.respond([row('a', 'running')]);
+    expect(s.timers.size).toBe(1);
+
+    // Silent lifecycle poke fires immediately and keeps refreshing=false.
+    s.timeline.poke();
+    expect(s.timers.size).toBe(0);
+    expect(s.calls()).toEqual([['current', null], ['current', null]]);
+    expect(s.lastView()).toMatchObject({ kind: 'ready', refreshing: false });
+    await s.respond([row('a', 'completed')]);
+    expect(s.lastView()).toMatchObject({ kind: 'ready', rows: [row('a', 'completed')], refreshing: false });
+
+    // Coalesces while a read is already running.
+    s.advance();
+    expect(s.calls()).toHaveLength(3);
+    s.timeline.poke();
+    s.timeline.poke();
+    expect(s.calls()).toHaveLength(3);
+    await s.respond([row('a', 'completed')]);
+    expect(s.calls()).toHaveLength(4);
+    await s.fail(413);
+
+    // Respects 413 pause and hidden state.
+    s.timeline.poke();
+    expect(s.calls()).toHaveLength(4);
+    s.timeline.setSession('next');
+    await s.respond([row('b')]);
+    s.timeline.setVisible(false);
+    s.timeline.poke();
+    expect(s.calls()).toHaveLength(5);
+  });
+
+  test('projects and sorts workflow runs newest first while hiding unavailable snapshots', () => {
+    const older = workflowRun({ id: 'run_old', createdAt: 100, startedAt: 110 });
+    const newer = workflowRun({ id: 'run_new', createdAt: 200, startedAt: null });
+    const snapshot: GuestWorkflowRunsSnapshot = {
+      kind: 'workflow-runs',
+      sessionId: 'ses_parent',
+      state: 'ready',
+      runs: [older, newer],
+      runsTotal: 2,
+      complete: true,
+    };
+    expect(visibleWorkflowRuns(snapshot).map((r) => r.id)).toEqual(['run_new', 'run_old']);
+    expect(visibleWorkflowRuns({ ...snapshot, state: 'unavailable' })).toEqual([]);
+    expect(visibleWorkflowRuns(null)).toEqual([]);
+    expect(WORKFLOW_STATE_BADGES['awaiting-approval']).toEqual({ label: 'Approval', tone: 'warning' });
+    expect(WORKFLOW_STATE_BADGES.failed).toEqual({ label: 'Failed', tone: 'error' });
+  });
+
+  test('formats workflow phase and agent progress for complete, truncated, and empty agent lists', () => {
+    expect(formatWorkflowMeta(workflowRun())).toBe('Audit · 1/3 done · 1 running');
+    expect(formatWorkflowMeta(workflowRun({
+      currentPhase: 'Verify',
+      agents: [
+        { index: 0, phase: 'Verify', state: 'completed', sessionId: null, startedAt: null, endedAt: null },
+        { index: 1, phase: 'Verify', state: 'failed', sessionId: null, startedAt: null, endedAt: null },
+      ],
+      agentsTotal: 2,
+    }))).toBe('Verify · 1/2 done · 1 failed');
+    expect(formatWorkflowMeta(workflowRun({ currentPhase: 'Audit', agents: [], agentsTotal: 120 }))).toBe('Audit · 120 agents');
+    expect(formatWorkflowMeta(workflowRun({ currentPhase: null, agents: [], agentsTotal: 0, attempt: 2 }))).toBe('Attempt 2');
+    expect(formatWorkflowMeta(workflowRun({ currentPhase: null, agents: [], agentsTotal: 0, attempt: 1 }))).toBe('');
+  });
+
+  test('workflow controller keeps subscription across nonterminal unavailable snapshots and cleans up on switch, hide, and late resolve', async () => {
+    type PendingSub = {
+      sessionId: string;
+      listener: (snapshot: GuestWorkflowRunsSnapshot) => void;
+      resolve: (unsub: () => void) => void;
+      reject: (error: unknown) => void;
+      unsubscribed: number;
+    };
+    const subs: PendingSub[] = [];
+    const published: string[][] = [];
+    const controller = createWorkflowController(
+      (sessionId, listener) => new Promise((resolve, reject) => {
+        subs.push({ sessionId, listener, resolve, reject, unsubscribed: 0 });
+      }),
+      (runs) => published.push(runs.map((r) => r.id)),
+      (error) => error === 'UNSUPPORTED',
+    );
+    const snap = (sessionId: string, state: GuestWorkflowRunsSnapshot['state'], runs: GuestWorkflowRun[]): GuestWorkflowRunsSnapshot => ({
+      kind: 'workflow-runs', sessionId, state, runs, runsTotal: runs.length, complete: true,
+    });
+
+    controller.setSession('ses_a');
+    expect(subs).toHaveLength(0);
+    controller.setVisible(true);
+    expect(subs).toHaveLength(1);
+    const subA = subs[0]!;
+    subA.resolve(() => { subA.unsubscribed += 1; });
+    await Promise.resolve();
+
+    // Nonterminal unavailable clears displayed runs without dropping or leaking the subscription, then recovers cleanly.
+    subA.listener(snap('ses_a', 'ready', [workflowRun({ id: 'run_1' })]));
+    expect(published.at(-1)).toEqual(['run_1']);
+    subA.listener(snap('ses_a', 'unavailable', []));
+    expect(published.at(-1)).toEqual([]);
+    expect(subA.unsubscribed).toBe(0);
+    expect(subs).toHaveLength(1);
+    subA.listener(snap('ses_a', 'ready', [workflowRun({ id: 'run_2' })]));
+    expect(published.at(-1)).toEqual(['run_2']);
+
+    // Switching sessions unsubscribes subA and ignores any late snapshot from subA.
+    controller.setSession('ses_b');
+    expect(subA.unsubscribed).toBe(1);
+    expect(published.at(-1)).toEqual([]);
+    expect(subs).toHaveLength(2);
+    subA.listener(snap('ses_a', 'ready', [workflowRun({ id: 'run_stale' })]));
+    expect(published.at(-1)).toEqual([]);
+
+    // Hiding while subB is still pending immediately unsubscribes when subB resolves late.
+    const subB = subs[1]!;
+    controller.setVisible(false);
+    subB.resolve(() => { subB.unsubscribed += 1; });
+    await Promise.resolve();
+    expect(subB.unsubscribed).toBe(1);
+
+    // Reopening subscribes again; UNSUPPORTED suppresses retries for ses_b until switching sessions.
+    controller.setVisible(true);
+    expect(subs).toHaveLength(3);
+    subs[2]!.reject('UNSUPPORTED');
+    await Promise.resolve();
+    controller.setVisible(false);
+    controller.setVisible(true);
+    expect(subs).toHaveLength(3);
+
+    // Switching to ses_c clears suppression; NOT_GRANTED retries on the next reopen.
+    controller.setSession('ses_c');
+    expect(subs).toHaveLength(4);
+    subs[3]!.reject('NOT_GRANTED');
+    await Promise.resolve();
+    controller.setVisible(false);
+    controller.setVisible(true);
+    expect(subs).toHaveLength(5);
+    const subC = subs[4]!;
+    subC.resolve(() => { subC.unsubscribed += 1; });
+    await Promise.resolve();
+    controller.dispose();
+    expect(subC.unsubscribed).toBe(1);
   });
 });

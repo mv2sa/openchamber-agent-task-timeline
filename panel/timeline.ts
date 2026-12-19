@@ -1,4 +1,11 @@
-import type { GuestRequestResult, GuestStatusControl } from '@openchamber/sdk';
+import type {
+  GuestRequestResult,
+  GuestStatusControl,
+  GuestWorkflowRun,
+  GuestWorkflowRunsSnapshot,
+  SessionLifecycleEvent,
+} from '@openchamber/sdk';
+import type { BadgeProps } from '@openchamber/sdk/ui';
 import type { TaskStatus, TimelineRow, TimelineSnapshot } from '../contract.ts';
 
 const STATUSES = new Set<string>(['launching', 'running', 'completed', 'failed', 'cancelled', 'unknown'] satisfies TaskStatus[]);
@@ -107,6 +114,137 @@ export function isTimelineBusy(view: TimelineView): boolean {
   if (view.kind === 'no-session') return false;
   if (view.kind === 'loading') return true;
   return view.refreshing || (view.kind === 'ready' && view.earlier === 'loading');
+}
+
+export const WORKFLOW_STATE_BADGES: Record<GuestWorkflowRun['state'], BadgeProps> = {
+  'awaiting-approval': { label: 'Approval', tone: 'warning' },
+  running: { label: 'Running', tone: 'info' },
+  waiting: { label: 'Waiting', tone: 'warning' },
+  completed: { label: 'Completed', tone: 'success' },
+  failed: { label: 'Failed', tone: 'error' },
+  stopped: { label: 'Stopped', tone: 'neutral' },
+  declined: { label: 'Declined', tone: 'neutral' },
+};
+
+export function visibleWorkflowRuns(snapshot: GuestWorkflowRunsSnapshot | null): GuestWorkflowRun[] {
+  if (!snapshot || snapshot.state === 'unavailable' || snapshot.runs.length === 0) return [];
+  return [...snapshot.runs].reverse().sort((a, b) => (b.startedAt ?? b.createdAt) - (a.startedAt ?? a.createdAt));
+}
+
+export function formatWorkflowMeta(run: GuestWorkflowRun): string {
+  const parts: string[] = [];
+  if (run.currentPhase) parts.push(run.currentPhase);
+  if (run.agentsTotal > 0) {
+    if (run.agents.length === run.agentsTotal) {
+      let done = 0;
+      let active = 0;
+      let failed = 0;
+      for (const agent of run.agents) {
+        if (agent.state === 'completed') done += 1;
+        else if (agent.state === 'running') active += 1;
+        else if (agent.state === 'failed') failed += 1;
+      }
+      parts.push(`${done}/${run.agentsTotal} done`);
+      if (active > 0) parts.push(`${active} running`);
+      if (failed > 0) parts.push(`${failed} failed`);
+    } else {
+      parts.push(`${run.agentsTotal} agents`);
+    }
+  } else if (run.attempt > 1) {
+    parts.push(`Attempt ${run.attempt}`);
+  }
+  return parts.join(' · ');
+}
+
+export function shouldRefreshForLifecycle(
+  activeSessionId: string | null,
+  rows: readonly TimelineRow[],
+  event: SessionLifecycleEvent,
+): boolean {
+  if (!activeSessionId) return false;
+  if (event.sessionId === activeSessionId) return true;
+  return rows.some((row) => row.childSessionId === event.sessionId);
+}
+
+export function createWorkflowController(
+  subscribe: (sessionId: string, listener: (snapshot: GuestWorkflowRunsSnapshot) => void) => Promise<() => void>,
+  publish: (runs: GuestWorkflowRun[]) => void,
+  isUnsupported: (error: unknown) => boolean,
+) {
+  let sessionId: string | null = null;
+  let visible = false;
+  let disposed = false;
+  let seq = 0;
+  let activeUnsub: (() => void) | null = null;
+  let activeSession: string | null = null;
+  let unsupportedSession: string | null = null;
+  let currentRuns: GuestWorkflowRun[] = [];
+
+  function emit(runs: GuestWorkflowRun[]) {
+    if (runs.length === 0 && currentRuns.length === 0) return;
+    currentRuns = runs;
+    publish(runs);
+  }
+
+  function teardown(clearRuns: boolean) {
+    seq += 1;
+    activeSession = null;
+    const unsub = activeUnsub;
+    activeUnsub = null;
+    if (unsub) {
+      try { unsub(); } catch { /* Ignore cleanup errors. */ }
+    }
+    if (clearRuns) emit([]);
+  }
+
+  function sync() {
+    if (disposed || !visible || !sessionId) {
+      teardown(!sessionId);
+      return;
+    }
+    if (activeSession === sessionId || unsupportedSession === sessionId) return;
+    teardown(true);
+    const target = sessionId;
+    activeSession = target;
+    const runSeq = ++seq;
+    void subscribe(target, (snapshot) => {
+      if (disposed || runSeq !== seq || sessionId !== target) return;
+      emit(visibleWorkflowRuns(snapshot));
+    }).then((unsub) => {
+      if (disposed || runSeq !== seq || !visible || sessionId !== target) {
+        try { unsub(); } catch { /* Ignore late cleanup errors. */ }
+        return;
+      }
+      activeUnsub = unsub;
+    }, (error) => {
+      if (runSeq === seq && activeSession === target) {
+        activeSession = null;
+        if (isUnsupported(error)) unsupportedSession = target;
+      }
+    });
+  }
+
+  return {
+    setSession(next: string | null) {
+      if (disposed || sessionId === next) return;
+      sessionId = next;
+      unsupportedSession = null;
+      teardown(true);
+      sync();
+    },
+    setVisible(next: boolean) {
+      if (disposed || visible === next) return;
+      visible = next;
+      sync();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      sessionId = null;
+      visible = false;
+      teardown(false);
+    },
+  };
 }
 
 export function statusControlsForView(view: TimelineView): GuestStatusControl[] {
@@ -361,6 +499,13 @@ export function createTimeline(
       session.retryEarlier = session.earlier === 'failed' || session.earlier === 'too-large';
       refreshRequested = true;
       paint();
+      drain();
+    },
+    poke() {
+      if (disposed || !visible || !session || session.latest === 'too-large') return;
+      if (session.snapshot === null && session.latest === 'fresh') return;
+      stopTimer();
+      refreshRequested = true;
       drain();
     },
     dispose() {

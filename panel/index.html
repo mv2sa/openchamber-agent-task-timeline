@@ -91,13 +91,32 @@
       .task-clock summary:focus-visible { outline: none; }
       .precise-time { padding-inline-start: .45rem; padding-block-end: .3rem; }
       .missing-time { padding-block: .2rem; }
-      .task-action { justify-self: end; }
+      .task-action {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .25rem;
+        justify-content: flex-end;
+        justify-self: end;
+      }
+      .workflows { margin-block-start: .45rem; }
+      .tasks:empty + .workflows { margin-block-start: .25rem; }
+      .section-heading {
+        margin: 0 0 .25rem;
+        padding-inline: .15rem;
+        color: var(--oc-muted);
+        font-size: .75rem;
+        font-weight: 600;
+        letter-spacing: .02em;
+        text-transform: uppercase;
+      }
+      .workflow-list { display: grid; gap: .3rem; padding: 0; list-style: none; }
       .paging { margin-block-start: .35rem; }
       .notice-area [aria-disabled="true"] { color: var(--oc-muted); cursor: wait; }
       @media (pointer: coarse) {
         .task { min-block-size: max(44px, 3.143rem); }
         .task-clock summary { min-block-size: max(36px, 2.571rem); padding-block: .6rem; }
         .missing-time { padding-block: .6rem; }
+        .task-action button { min-block-size: max(36px, 2.571rem); }
       }
       @media (forced-colors: active) {
         .task-clock summary:focus-visible { outline: 1px solid Highlight; }
@@ -111,6 +130,10 @@
         <div id="refresh-fallback" hidden></div>
       </div>
       <ol class="tasks" role="list" aria-label="Agent tasks"></ol>
+      <section class="workflows" aria-label="Workflow runs" hidden>
+        <h2 class="section-heading">Workflow runs</h2>
+        <ol class="workflow-list" role="list"></ol>
+      </section>
       <div class="paging" hidden>
         <p class="note" id="paging-note" role="status"></p>
       </div>
