@@ -1,7 +1,19 @@
-import { HostRequestError, clampStatusSectionHeight, connectHost } from '@openchamber/sdk';
+import { HostRequestError, clampStatusSectionHeight, connectHost, type GuestWorkflowRun } from '@openchamber/sdk';
 import { applyHostReady, mountBadge, mountButton, type BadgeProps } from '@openchamber/sdk/ui';
 import type { TaskStatus, TimelineRow, TimelineSnapshot } from '../contract.ts';
-import { agentInstanceNumbers, createTimeline, isTimelineBusy, readTimelineResponse, rowKey, statusControlsForView, type TimelineView } from './timeline.ts';
+import {
+  WORKFLOW_STATE_BADGES,
+  agentInstanceNumbers,
+  createTimeline,
+  createWorkflowController,
+  formatWorkflowMeta,
+  isTimelineBusy,
+  readTimelineResponse,
+  rowKey,
+  shouldRefreshForLifecycle,
+  statusControlsForView,
+  type TimelineView,
+} from './timeline.ts';
 
 const STATUS_BADGES: Record<TaskStatus, BadgeProps> = {
   launching: { label: 'Launching', tone: 'info' },
@@ -31,7 +43,10 @@ function timeFormats(locale: string) {
   return { locale, short, precise, zone: precise.resolvedOptions().timeZone };
 }
 
-function mountTask(openChat: (sessionId: string) => Promise<void>) {
+function mountTask(
+  openChat: (sessionId: string) => Promise<void>,
+  openCall: (messageId: string) => Promise<void>,
+) {
   const item = node('li', 'task');
   const heading = node('div', 'task-heading');
   const name = node('strong', 'agent');
@@ -63,22 +78,38 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
   zone.dir = 'ltr';
   const missing = node('p', 'missing-time');
   missing.textContent = 'Invocation time unknown';
-  const action = node('div', 'task-action');
+  const actions = node('div', 'task-action');
+  const showCallSlot = node('span', 'task-action-slot');
+  const openChatSlot = node('span', 'task-action-slot');
 
   let task: TimelineRow | undefined;
   let displayedInstance: number | null = null;
+  let displayedCanShowCall: boolean | undefined;
   let formattedLocale: string | undefined;
-  let opening = false;
-  const button = mountButton(action, {
+  let openingChat = false;
+  let openingCall = false;
+
+  const callButtonHandle = mountButton(showCallSlot, {
+    label: 'Show call', variant: 'ghost', size: 'xs',
+    onClick: () => {
+      const messageId = task?.messageId;
+      if (!messageId || openingCall) return;
+      openingCall = true;
+      void openCall(messageId).finally(() => { openingCall = false; });
+    },
+  });
+  const callButton = showCallSlot.querySelector('button')!;
+
+  const chatButtonHandle = mountButton(openChatSlot, {
     label: 'Open chat', variant: 'ghost', size: 'xs',
     onClick: () => {
       const child = task?.childSessionId;
-      if (!child || opening) return;
-      opening = true;
-      void openChat(child).finally(() => { opening = false; });
+      if (!child || openingChat) return;
+      openingChat = true;
+      void openChat(child).finally(() => { openingChat = false; });
     },
   });
-  const chatButton = action.querySelector('button')!;
+  const chatButton = openChatSlot.querySelector('button')!;
 
   heading.append(name, status);
   summary.append(timeLabel, short);
@@ -89,7 +120,7 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
 
   return {
     item,
-    update(row: TimelineRow, times: ReturnType<typeof timeFormats>, instance: number | null) {
+    update(row: TimelineRow, times: ReturnType<typeof timeFormats>, instance: number | null, canShowCall: boolean) {
       if (!task || task.agent !== row.agent) {
         setText(nameText, row.agent || 'Unknown agent');
       }
@@ -118,19 +149,115 @@ function mountTask(openChat: (sessionId: string) => Promise<void>) {
         }
         formattedLocale = times.locale;
       }
-      if (!task || task.agent !== row.agent || task.childSessionId !== row.childSessionId || displayedInstance !== instance) {
+      if (
+        !task
+        || task.agent !== row.agent
+        || task.childSessionId !== row.childSessionId
+        || displayedInstance !== instance
+        || displayedCanShowCall !== canShowCall
+      ) {
+        const suffix = instance === null ? '' : ` (${instance})`;
+        const labelSubject = row.agent ? `${row.agent}${suffix}` : `this task${suffix}`;
+        if (canShowCall) {
+          callButton.setAttribute('aria-label', `Show call for ${labelSubject}`);
+          if (showCallSlot.parentElement !== actions) actions.prepend(showCallSlot);
+        } else {
+          showCallSlot.remove();
+        }
         if (row.childSessionId) {
-          const suffix = instance === null ? '' : ` (${instance})`;
-          chatButton.setAttribute('aria-label', row.agent ? `Open chat for ${row.agent}${suffix}` : `Open chat for this task${suffix}`);
-          if (action.parentElement !== footer) footer.append(action);
-        } else action.remove();
+          chatButton.setAttribute('aria-label', `Open chat for ${labelSubject}`);
+          if (openChatSlot.parentElement !== actions) actions.append(openChatSlot);
+        } else {
+          openChatSlot.remove();
+        }
+        if (canShowCall || row.childSessionId) {
+          if (actions.parentElement !== footer) footer.append(actions);
+        } else {
+          actions.remove();
+        }
       }
       task = row;
       displayedInstance = instance;
+      displayedCanShowCall = canShowCall;
     },
     dispose() {
       badge.dispose();
-      button.dispose();
+      callButtonHandle.dispose();
+      chatButtonHandle.dispose();
+      item.remove();
+    },
+  };
+}
+
+function mountWorkflowRun(openRun: (runId: string) => Promise<void>) {
+  const item = node('li', 'task');
+  const heading = node('div', 'task-heading');
+  const name = node('strong', 'agent');
+  name.dir = 'auto';
+  const status = node('div', 'task-status');
+  const statusLabel = node('span', 'visually-hidden');
+  statusLabel.textContent = 'Status: ';
+  status.append(statusLabel);
+  const badge = mountBadge(status, WORKFLOW_STATE_BADGES.running);
+  const meta = node('p', 'description');
+  meta.dir = 'auto';
+  const footer = node('div', 'task-footer');
+  const clock = node('div', 'task-clock');
+  const timeEl = node('time', 'short-time');
+  timeEl.dir = 'auto';
+  const actions = node('div', 'task-action');
+
+  let currentRun: GuestWorkflowRun | undefined;
+  let formattedLocale: string | undefined;
+  let opening = false;
+
+  const openHandle = mountButton(actions, {
+    label: 'Open run', variant: 'ghost', size: 'xs',
+    onClick: () => {
+      const id = currentRun?.id;
+      if (!id || opening) return;
+      opening = true;
+      void openRun(id).finally(() => { opening = false; });
+    },
+  });
+  const openButton = actions.querySelector('button')!;
+
+  heading.append(name, status);
+  clock.append(timeEl);
+  footer.append(clock, actions);
+  item.append(heading, meta, footer);
+
+  return {
+    item,
+    update(run: GuestWorkflowRun, times: ReturnType<typeof timeFormats>) {
+      if (!currentRun || currentRun.name !== run.name) {
+        setText(name, run.name || 'Workflow run');
+        openButton.setAttribute('aria-label', `Open workflow run ${run.name || run.id}`);
+      }
+      if (!currentRun || currentRun.state !== run.state) {
+        badge.update(WORKFLOW_STATE_BADGES[run.state]);
+      }
+      const nextMeta = formatWorkflowMeta(run);
+      meta.hidden = !nextMeta;
+      setText(meta, nextMeta);
+
+      const when = run.startedAt ?? run.createdAt;
+      if (!currentRun || (currentRun.startedAt ?? currentRun.createdAt) !== when || formattedLocale !== times.locale) {
+        const date = Number.isFinite(when) ? new Date(when) : null;
+        if (date && Number.isFinite(date.getTime())) {
+          timeEl.dateTime = date.toISOString();
+          timeEl.lang = times.locale;
+          setText(timeEl, times.short.format(date));
+        } else {
+          setText(timeEl, '');
+        }
+        formattedLocale = times.locale;
+      }
+      currentRun = run;
+    },
+    dispose() {
+      badge.dispose();
+      openHandle.dispose();
       item.remove();
     },
   };
@@ -145,19 +272,26 @@ function mountPanel() {
   }
 
   const list = root.querySelector<HTMLOListElement>('.tasks')!;
+  const workflowsSection = root.querySelector<HTMLElement>('.workflows')!;
+  const workflowList = workflowsSection.querySelector<HTMLOListElement>('.workflow-list')!;
   const noticeArea = root.querySelector<HTMLElement>('.notice-area')!;
   const refreshSlot = noticeArea.querySelector<HTMLElement>('#refresh-fallback')!;
   const paging = root.querySelector<HTMLElement>('.paging')!;
   const pagingNotice = paging.querySelector<HTMLElement>('#paging-note')!;
   const host = connectHost();
   const tasks = new Map<string, ReturnType<typeof mountTask>>();
+  const workflowCards = new Map<string, ReturnType<typeof mountWorkflowRun>>();
   let times = timeFormats('en');
   let view: TimelineView = { kind: 'loading' };
+  let workflowRuns: GuestWorkflowRun[] = [];
   let requestedHeight: number | undefined;
   let ready = false;
   let wasVisible = false;
   let disposed = false;
   let mobileWorkStatus = false;
+  let currentSessionId: string | null = null;
+  let supportsOpenSessionAnchor = false;
+
   const CONTROL_RETRY_COOLDOWN_MS = 5_000;
   let supportsStatusControls = false;
   let statusControlsUnsupported = false;
@@ -173,6 +307,14 @@ function mountPanel() {
     render();
     if (next.kind === 'loading') window.scrollTo(0, 0);
   });
+  const workflows = createWorkflowController(
+    (sessionId, listener) => host.onWorkflowRuns(sessionId, listener),
+    (runs) => {
+      workflowRuns = runs;
+      render(false);
+    },
+    (error) => error instanceof HostRequestError && error.code === 'UNSUPPORTED',
+  );
   const uncontrol = host.onStatusControl((event) => {
     if (event.id === 'refresh' && !isTimelineBusy(view)) timeline.refresh();
   });
@@ -247,14 +389,15 @@ function mountPanel() {
     const refreshing = view.kind !== 'no-session' && view.kind !== 'loading' && view.refreshing;
     const tooLarge = view.kind === 'too-large' || latest === 'too-large';
     const stale = latest === 'failed';
+    const hasWorkflows = view.kind !== 'no-session' && workflowRuns.length > 0;
     const loadingEarlierOnly = view.kind === 'ready' && latest === 'fresh' && rows.length === 0 && earlier === 'loading';
     const message = view.kind === 'no-session' ? 'Open a chat to see its agent tasks.'
-      : view.kind === 'loading' ? 'Loading agent tasks'
+      : view.kind === 'loading' ? (hasWorkflows ? '' : 'Loading agent tasks')
       : view.kind === 'too-large' ? (refreshing ? 'Retrying recent messages' : 'The recent messages are too large to load agent tasks.')
       : view.kind === 'unavailable' ? (refreshing ? 'Refreshing agent tasks' : 'Agent tasks unavailable. Retrying.')
       : tooLarge ? (refreshing ? 'Retrying recent messages' : 'The recent messages are too large to refresh. Showing the last results.')
       : stale ? (refreshing ? 'Refreshing agent tasks' : 'Could not refresh. Showing the last results.')
-      : rows.length ? ''
+      : rows.length || hasWorkflows ? ''
       : loadingEarlierOnly ? 'Loading earlier tasks'
       : earlier ? 'No agent tasks in the loaded messages.'
       : 'No agent tasks in this chat.';
@@ -264,6 +407,7 @@ function mountPanel() {
     const moveFocusFromFallback = !showFallbackRefresh && document.activeElement === refreshButton;
 
     renderRows(rows);
+    renderWorkflowRuns(hasWorkflows ? workflowRuns : []);
 
     setText(notice, message);
     noticeArea.toggleAttribute('data-message', Boolean(message) || showFallbackRefresh);
@@ -285,7 +429,7 @@ function mountPanel() {
     else delete pagingNotice.dataset.tone;
 
     if (moveFocusFromFallback) {
-      const target = message ? notice : list.firstElementChild ?? notice;
+      const target = message ? notice : list.firstElementChild ?? workflowList.firstElementChild ?? notice;
       if (target instanceof HTMLElement) {
         target.tabIndex = -1;
         target.focus();
@@ -293,10 +437,12 @@ function mountPanel() {
     }
 
     if (syncControls) syncStatusControls();
+    syncHeight();
   }
 
   function renderRows(rows: readonly TimelineRow[]): void {
     const instances = agentInstanceNumbers(rows);
+    const canShowCall = supportsOpenSessionAnchor && currentSessionId !== null;
     const keys = new Set(rows.map(rowKey));
     for (const [key, task] of tasks) {
       if (!keys.has(key)) {
@@ -309,21 +455,67 @@ function mountPanel() {
       const key = rowKey(row);
       let task = tasks.get(key);
       if (!task) {
-        task = mountTask(async (id) => {
-          const showDrawerHint = mobileWorkStatus;
-          try {
-            await host.openSession(id);
-          } catch {
-            if (tasks.get(key) === task) await host.toast({ kind: 'error', message: 'Could not open the child chat.' }).catch(() => undefined);
-            return;
-          }
-          if (showDrawerHint) await host.toast({ kind: 'info', message: 'Child chat selected. Close Work Status to see it.' }).catch(() => undefined);
-        });
+        task = mountTask(
+          async (id) => {
+            const showDrawerHint = mobileWorkStatus;
+            try {
+              await host.openSession(id);
+            } catch {
+              if (!disposed && tasks.get(key) === task) await host.toast({ kind: 'error', message: 'Could not open the child chat.' }).catch(() => undefined);
+              return;
+            }
+            if (!disposed && showDrawerHint) await host.toast({ kind: 'info', message: 'Child chat selected. Close Work Status to see it.' }).catch(() => undefined);
+          },
+          async (messageId) => {
+            const sessionId = currentSessionId;
+            if (!sessionId) return;
+            const showDrawerHint = mobileWorkStatus;
+            try {
+              await host.openSession(sessionId, { messageId });
+            } catch {
+              if (!disposed && tasks.get(key) === task) await host.toast({ kind: 'error', message: 'Could not jump to the invocation.' }).catch(() => undefined);
+              return;
+            }
+            if (!disposed && showDrawerHint) await host.toast({ kind: 'info', message: 'Invocation selected. Close Work Status to see it.' }).catch(() => undefined);
+          },
+        );
         tasks.set(key, task);
       }
-      task.update(row, times, instances.get(key) ?? null);
+      task.update(row, times, instances.get(key) ?? null, canShowCall);
       if (task.item !== position) list.insertBefore(task.item, position);
       position = task.item.nextElementSibling;
+    }
+  }
+
+  function renderWorkflowRuns(runs: readonly GuestWorkflowRun[]): void {
+    workflowsSection.hidden = runs.length === 0;
+    const ids = new Set(runs.map((run) => run.id));
+    for (const [id, card] of workflowCards) {
+      if (!ids.has(id)) {
+        card.dispose();
+        workflowCards.delete(id);
+      }
+    }
+    let position = workflowList.firstElementChild;
+    for (const run of runs) {
+      let card = workflowCards.get(run.id);
+      if (!card) {
+        card = mountWorkflowRun(async (runId) => {
+          const sessionId = currentSessionId;
+          if (!sessionId) return;
+          try {
+            await host.openWorkflowRun(sessionId, runId);
+          } catch {
+            if (!disposed && workflowCards.get(run.id) === card) {
+              await host.toast({ kind: 'error', message: 'Could not open the workflow run.' }).catch(() => undefined);
+            }
+          }
+        });
+        workflowCards.set(run.id, card);
+      }
+      card.update(run, times);
+      if (card.item !== position) workflowList.insertBefore(card.item, position);
+      position = card.item.nextElementSibling;
     }
   }
 
@@ -335,18 +527,28 @@ function mountPanel() {
     void host.setHeight(height).catch(() => undefined);
   }
 
+  function setActiveSession(sessionId: string | null) {
+    currentSessionId = sessionId;
+    timeline.setSession(sessionId);
+    workflows.setSession(sessionId);
+  }
+
   const resize = new ResizeObserver(syncHeight);
   const onVisibility = () => {
     const nextVisible = ready && !document.hidden;
     if (nextVisible && !wasVisible) invalidateHeaderControls(false);
     wasVisible = nextVisible;
     timeline.setVisible(nextVisible);
+    workflows.setVisible(nextVisible);
     syncStatusControls();
     syncHeight();
   };
   const unready = host.onReady((context) => {
     applyHostReady(context, document.documentElement);
     mobileWorkStatus = context.surface === 'status' && (context.device?.formFactor === 'phone' || context.device?.formFactor === 'tablet');
+    const nextAnchor = context.features?.openSessionAnchor === true;
+    const anchorChanged = nextAnchor !== supportsOpenSessionAnchor;
+    supportsOpenSessionAnchor = nextAnchor;
     const nextSupportsControls = !statusControlsUnsupported && context.features?.statusControls === true;
     const controlsSupportChanged = nextSupportsControls !== supportsStatusControls;
     supportsStatusControls = nextSupportsControls;
@@ -356,11 +558,13 @@ function mountPanel() {
       document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
       times = timeFormats(locale.baseName);
       render(false);
+    } else if (anchorChanged && ready) {
+      render(false);
     }
     if (!ready) {
       lastDirectory = context.directory;
-      timeline.setSession(context.session?.id ?? null);
       ready = true;
+      setActiveSession(context.session?.id ?? null);
       resize.observe(root);
       onVisibility();
     } else if (controlsSupportChanged) {
@@ -374,15 +578,28 @@ function mountPanel() {
     }
     lastDirectory = directory;
   });
-  const unsession = host.onSession((session) => timeline.setSession(session?.id ?? null));
+  const unsession = host.onSession((session) => setActiveSession(session?.id ?? null));
+  const unlifecycle = host.onSessionLifecycle((event) => {
+    if (disposed || !ready || document.hidden) return;
+    const rows = view.kind === 'ready' ? view.rows : [];
+    if (shouldRefreshForLifecycle(currentSessionId, rows, event)) {
+      timeline.poke();
+    }
+  });
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pageshow', onVisibility);
   window.addEventListener('pagehide', (event) => {
     wasVisible = false;
     timeline.setVisible(false);
+    workflows.setVisible(false);
     if (event.persisted) return;
     disposed = true;
     timeline.dispose();
+    workflows.dispose();
+    for (const task of tasks.values()) task.dispose();
+    tasks.clear();
+    for (const card of workflowCards.values()) card.dispose();
+    workflowCards.clear();
     resize.disconnect();
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('pageshow', onVisibility);
@@ -390,6 +607,7 @@ function mountPanel() {
     undirectory();
     unready();
     unsession();
+    unlifecycle();
     refreshFallback.dispose();
     host.dispose();
   });
