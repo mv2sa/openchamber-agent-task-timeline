@@ -4,7 +4,7 @@ See which agent a chat called, when the call started, and what happened. The age
 
 ## Install
 
-Requires OpenChamber 2.11.0 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
+Requires OpenChamber 2.11.1 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
 
 1. Open **Settings → Extensions**.
 2. Paste `https://github.com/mv2sa/openchamber-agent-task-timeline` into **Folder, ZIP, or URL** and choose **Add**.
@@ -45,9 +45,11 @@ Open the workspace drawer to see the same timeline. Tap **Open chat** on a task 
 - When a chat runs OpenChamber workflows and the **See workflow runs** permission is enabled, **Workflow runs** appears below the agent task list with phase and agent progress. Choose **Open run** to jump to that run in the Workflows panel (or the phone Workflows tab).
 - Opening **Agent tasks** automatically loads earlier calls in the current chat up to the auto-load limit and reacts to session lifecycle updates while visible. Choose **Refresh** to reload immediately or retry after an error.
 
+- Folding **Agent tasks** keeps a compact summary (such as `2 running · 5 tasks`) in the collapsed Work Status section header on desktop and mobile.
+
 A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls plus local session workflow runs.
 
-The extension has no settings of its own. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
+Configure history auto-load depth, workflow run visibility, and local vs UTC timestamp display under **Settings → Extensions → Agent Task Timeline**. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
 
 ## Permissions
 

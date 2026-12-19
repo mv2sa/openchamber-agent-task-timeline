@@ -13,10 +13,13 @@ export const validSessionId = (value: unknown): value is string => id(value, 'se
 export const validCursor = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 1024 && /^[A-Za-z0-9_+/=-]+$/.test(value);
 
+export const CHILD_SESSION_LIST_LIMIT = 200;
+
 export function parsePage(value: unknown, limit = 30): { data: unknown[]; next: string | null } {
   const page = object(value);
   const cursor = object(page?.cursor);
-  if (!page || !Array.isArray(page.data) || page.data.length > 50 || !cursor) throw new Error('invalid page');
+  const maxEntries = Math.max(50, limit);
+  if (!page || !Array.isArray(page.data) || page.data.length > maxEntries || !cursor) throw new Error('invalid page');
   const next = cursor.next;
   if (next != null && !validCursor(next)) throw new Error('invalid cursor');
   return { data: page.data, next: page.data.length < limit ? null : next ?? null };
@@ -69,7 +72,7 @@ export function projectTimeline(
   const children = new Map<string, { created: number; busy: number | null; idle: number | null; invalidLifecycle: boolean }>();
   let listed: unknown[] = [];
   try {
-    listed = parsePage(childrenValue, 50).data;
+    listed = parsePage(childrenValue, CHILD_SESSION_LIST_LIMIT).data;
   } catch { /* Optional evidence. */ }
   const owned = new Set<string>();
   for (const value of [...listed, ...extraChildren]) {

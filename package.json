@@ -1,6 +1,6 @@
 {
   "name": "openchamber-agent-task-timeline",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,7 +17,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.11.0"
+      "openchamber": ">=2.11.1"
     },
     "id": "agent-task-timeline",
     "name": "Agent Task Timeline",
@@ -28,6 +28,43 @@
         "height": 240,
         "title": "Agent tasks"
       },
+      "settings": [
+        {
+          "title": "Timeline",
+          "fields": [
+            {
+              "id": "auto-load-pages",
+              "type": "select",
+              "label": "Auto-load history depth",
+              "description": "Maximum number of earlier message pages loaded automatically when opening Agent tasks.",
+              "options": [
+                { "value": "5", "label": "5 pages" },
+                { "value": "10", "label": "10 pages (default)" },
+                { "value": "20", "label": "20 pages" }
+              ],
+              "default": "10"
+            },
+            {
+              "id": "show-workflows",
+              "type": "boolean",
+              "label": "Show workflow runs",
+              "description": "Display this session's OpenChamber workflow runs below agent tasks.",
+              "default": true
+            },
+            {
+              "id": "time-zone",
+              "type": "select",
+              "label": "Timestamp display",
+              "description": "Choose whether invocation timestamps use your local time zone or UTC.",
+              "options": [
+                { "value": "local", "label": "Local time" },
+                { "value": "utc", "label": "UTC" }
+              ],
+              "default": "local"
+            }
+          ]
+        }
+      ],
       "capabilities": ["sessions", "workflows"],
       "service": {
         "entry": "service/main.js",

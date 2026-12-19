@@ -2,12 +2,15 @@ import { describe, expect, test } from 'bun:test';
 import type { GuestWorkflowRun, GuestWorkflowRunsSnapshot } from '@openchamber/sdk';
 import type { TimelineRow, TimelineSnapshot } from '../contract.ts';
 import {
+  STATUS_SUMMARY_MAX,
   WORKFLOW_STATE_BADGES,
   agentInstanceNumbers,
   createTimeline,
   createWorkflowController,
+  formatStatusSummary,
   formatWorkflowMeta,
   isTimelineBusy,
+  parseTimelineSettings,
   readSnapshot,
   readTimelineResponse,
   rowKey,
@@ -777,5 +780,58 @@ describe('lifecycle-driven refresh and workflow runs', () => {
     await Promise.resolve();
     controller.dispose();
     expect(subC.unsubscribed).toBe(1);
+  });
+
+  test('parses native timeline settings and updates auto-load depth dynamically without dropping loaded rows', async () => {
+    expect(parseTimelineSettings(undefined)).toEqual({ autoLoadPages: 10, showWorkflows: true, timeZone: 'local' });
+    expect(parseTimelineSettings({ 'auto-load-pages': '20', 'show-workflows': 'false', 'time-zone': 'utc' })).toEqual({
+      autoLoadPages: 20, showWorkflows: false, timeZone: 'utc',
+    });
+    expect(parseTimelineSettings({ 'auto-load-pages': '999', 'show-workflows': 'true', 'time-zone': 'invalid' })).toEqual({
+      autoLoadPages: 10, showWorkflows: true, timeZone: 'local',
+    });
+
+    const s = stand(1);
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('p0')], 'c1');
+    await s.respond([row('p1')], 'c2');
+    expect(s.lastView()).toMatchObject({ kind: 'ready', earlier: 'capped', rows: [row('p0'), row('p1')] });
+
+    // Increasing page cap unlocks capped earlier history immediately.
+    s.timeline.setMaxAutoEarlierPages(2);
+    expect(s.calls().at(-1)).toEqual(['current', 'c2']);
+    await s.respond([row('p2')], 'c3');
+    expect(s.lastView()).toMatchObject({ kind: 'ready', earlier: 'capped', rows: [row('p0'), row('p1'), row('p2')] });
+  });
+
+  test('formats collapsed Work Status summaries within 60 characters and clears empty or no-session views', () => {
+    expect(formatStatusSummary({ kind: 'no-session' }, [workflowRun()])).toBeNull();
+    expect(formatStatusSummary({ kind: 'loading' }, [])).toBeNull();
+    expect(formatStatusSummary({ kind: 'ready', rows: [], latest: 'fresh', earlier: null, refreshing: false }, [])).toBeNull();
+    expect(formatStatusSummary({ kind: 'ready', rows: [row('a', 'completed')], latest: 'fresh', earlier: null, refreshing: false }, [])).toBe('1 task');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'running'), row('b', 'launching'), row('c', 'completed')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [])).toBe('2 running · 3 tasks');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'failed'), row('b', 'completed')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'running' })])).toBe('1 failed · 2 tasks · 1 wf active');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'completed' }), workflowRun({ id: 'run_2', state: 'completed' })])).toBe('2 workflows');
+
+    const summary = formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'running')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'waiting' })]);
+    expect(summary).not.toBeNull();
+    expect(summary!.length).toBeLessThanOrEqual(STATUS_SUMMARY_MAX);
   });
 });
