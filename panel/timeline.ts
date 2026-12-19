@@ -502,7 +502,7 @@ export function createTimeline(
       drain();
     },
     poke() {
-      if (disposed || !visible || !session || session.latest === 'too-large') return;
+      if (disposed || !visible || !session || session.latest === 'too-large' || session.manualRefresh) return;
       if (session.snapshot === null && session.latest === 'fresh') return;
       stopTimer();
       refreshRequested = true;

@@ -650,11 +650,22 @@ describe('lifecycle-driven refresh and workflow runs', () => {
     // Respects 413 pause and hidden state.
     s.timeline.poke();
     expect(s.calls()).toHaveLength(4);
+
+    // Ignores poke while a manual Refresh is in flight so a 413 response pauses cleanly instead of retrying.
+    s.timeline.refresh();
+    expect(s.calls()).toHaveLength(5);
+    expect(s.lastView()).toMatchObject({ kind: 'ready', latest: 'too-large', refreshing: true });
+    s.timeline.poke();
+    await s.fail(413);
+    expect(s.calls()).toHaveLength(5);
+    expect(s.lastView()).toEqual({ kind: 'ready', rows: [row('a', 'completed')], latest: 'too-large', earlier: null, refreshing: false });
+    expect(s.timers.size).toBe(0);
+
     s.timeline.setSession('next');
     await s.respond([row('b')]);
     s.timeline.setVisible(false);
     s.timeline.poke();
-    expect(s.calls()).toHaveLength(5);
+    expect(s.calls()).toHaveLength(6);
   });
 
   test('projects and sorts workflow runs newest first while hiding unavailable snapshots', () => {
