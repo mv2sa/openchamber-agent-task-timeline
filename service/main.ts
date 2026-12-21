@@ -1,5 +1,14 @@
 import http from 'node:http';
-import { confirmFirstPrompt, ownedChildId, parsePage, projectTimeline, readChild, validCursor, validSessionId } from './timeline';
+import {
+  CHILD_SESSION_LIST_LIMIT,
+  confirmFirstPrompt,
+  ownedChildId,
+  parsePage,
+  projectTimeline,
+  readChild,
+  validCursor,
+  validSessionId,
+} from './timeline';
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -88,11 +97,11 @@ http.createServer((req, res) => {
       json(res, 200, { rows: [], nextCursor: preliminary.nextCursor, messageIds: preliminary.messageIds }); return;
     }
     const [children, active] = await Promise.all([
-      preliminary.childRefs.length ? read('/api/session', { parentID: session, limit: '50' }, deadline).catch(() => null) : null,
+      preliminary.childRefs.length ? read('/api/session', { parentID: session, limit: String(CHILD_SESSION_LIST_LIMIT) }, deadline).catch(() => null) : null,
       firstPage ? read('/api/session/active', {}, deadline).catch(() => null) : null,
     ]);
     let listed = new Set<string | null>();
-    try { listed = new Set(parsePage(children, 50).data.map((value) => ownedChildId(value, session))); }
+    try { listed = new Set(parsePage(children, CHILD_SESSION_LIST_LIMIT).data.map((value) => ownedChildId(value, session))); }
     catch { /* Exact reads can still find missing children. */ }
     const extra: unknown[] = [];
     await visitUntil(preliminary.childRefs.filter((id) => !listed.has(id)), deadline, async (id) => {

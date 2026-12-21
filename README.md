@@ -4,7 +4,7 @@ See which agent a chat called, when the call started, and what happened. The age
 
 ## Install
 
-Requires OpenChamber 2.11.0 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
+Requires OpenChamber 2.11.1 or later with OpenCode 2.x. Native subagent calls work without OMOS. VS Code does not load OpenChamber extensions.
 
 1. Open **Settings → Extensions**.
 2. Paste `https://github.com/mv2sa/openchamber-agent-task-timeline` into **Folder, ZIP, or URL** and choose **Add**.
@@ -13,6 +13,16 @@ Requires OpenChamber 2.11.0 or later with OpenCode 2.x. Native subagent calls wo
 The GitHub repository ships the built panel and service. Installing needs no Bun or build step. On mobile, the extension is installed on the OpenChamber server you're connected to.
 
 ## Demos
+
+### Agent Task Timeline 0.4.0 (Collapsed Work Status summary & native settings)
+
+Captured in stock OpenChamber 2.11.1 (dark mode) with synthetic chat and timeline data. Folding **Agent tasks** keeps a live summary (`1 running · 3 tasks`) in the section header on desktop and emulated phone, and **Settings → Extensions → Agent Task Timeline** exposes history depth, timestamp display, and workflow run visibility.
+
+<img src="docs/demos/v0.4-collapsed-desktop.png" alt="Desktop Work Status panel showing folded Agent tasks section with live 1 running and 3 tasks header summary" width="320"> <img src="docs/demos/v0.4-collapsed-mobile.png" alt="Emulated phone Work Status drawer showing folded Agent tasks section with live 1 running and 3 tasks summary" width="360">
+
+![Desktop OpenChamber Extensions settings showing Agent Task Timeline auto-load depth, timestamp display, and workflow run toggle](docs/demos/v0.4-settings-desktop.png)
+
+<img src="docs/demos/v0.4-settings-mobile.png" alt="Emulated phone OpenChamber Extensions settings showing Agent Task Timeline native settings" width="360">
 
 ### Agent Task Timeline 0.3.0 (Show call & Open chat)
 
@@ -45,9 +55,11 @@ Open the workspace drawer to see the same timeline. Tap **Open chat** on a task 
 - When a chat runs OpenChamber workflows and the **See workflow runs** permission is enabled, **Workflow runs** appears below the agent task list with phase and agent progress. Choose **Open run** to jump to that run in the Workflows panel (or the phone Workflows tab).
 - Opening **Agent tasks** automatically loads earlier calls in the current chat up to the auto-load limit and reacts to session lifecycle updates while visible. Choose **Refresh** to reload immediately or retry after an error.
 
+- Folding **Agent tasks** keeps a compact summary (such as `2 running · 5 tasks`) in the collapsed Work Status section header on desktop and mobile.
+
 A background launch can return while the child is still working. If OpenCode's records can't tie a result to this invocation, the row says **Unknown**. That can happen with older records or when an agent continues an existing child chat. The timeline covers recorded `subagent` and `task` tool calls plus local session workflow runs.
 
-The extension has no settings of its own. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
+Configure history auto-load depth, workflow run visibility, and local vs UTC timestamp display under **Settings → Extensions → Agent Task Timeline**. Use **Work Status → Choose sections** to hide **Agent tasks** and keep the inline labels. Use **Disable** in **Settings → Extensions** to turn off both.
 
 ## Permissions
 

@@ -8,10 +8,12 @@ var text = (value, max) => typeof value === "string" && value.trim() ? value.tri
 var timestamp = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000 ? value : null;
 var validSessionId = (value) => id(value, "ses") !== null;
 var validCursor = (value) => typeof value === "string" && value.length > 0 && value.length <= 1024 && /^[A-Za-z0-9_+/=-]+$/.test(value);
+var CHILD_SESSION_LIST_LIMIT = 200;
 function parsePage(value, limit = 30) {
   const page = object(value);
   const cursor = object(page?.cursor);
-  if (!page || !Array.isArray(page.data) || page.data.length > 50 || !cursor)
+  const maxEntries = Math.max(50, limit);
+  if (!page || !Array.isArray(page.data) || page.data.length > maxEntries || !cursor)
     throw new Error("invalid page");
   const next = cursor.next;
   if (next != null && !validCursor(next))
@@ -50,7 +52,7 @@ function projectTimeline(page, parent, firstPage, childrenValue, activeValue, ex
   const children = new Map;
   let listed = [];
   try {
-    listed = parsePage(childrenValue, 50).data;
+    listed = parsePage(childrenValue, CHILD_SESSION_LIST_LIMIT).data;
   } catch {}
   const owned = new Set;
   for (const value of [...listed, ...extraChildren]) {
@@ -299,12 +301,12 @@ http.createServer((req, res) => {
       return;
     }
     const [children, active] = await Promise.all([
-      preliminary.childRefs.length ? read("/api/session", { parentID: session, limit: "50" }, deadline).catch(() => null) : null,
+      preliminary.childRefs.length ? read("/api/session", { parentID: session, limit: String(CHILD_SESSION_LIST_LIMIT) }, deadline).catch(() => null) : null,
       firstPage ? read("/api/session/active", {}, deadline).catch(() => null) : null
     ]);
     let listed = new Set;
     try {
-      listed = new Set(parsePage(children, 50).data.map((value) => ownedChildId(value, session)));
+      listed = new Set(parsePage(children, CHILD_SESSION_LIST_LIMIT).data.map((value) => ownedChildId(value, session)));
     } catch {}
     const extra = [];
     await visitUntil(preliminary.childRefs.filter((id) => !listed.has(id)), deadline, async (id) => {

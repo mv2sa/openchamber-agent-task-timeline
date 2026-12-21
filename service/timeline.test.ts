@@ -126,9 +126,11 @@ describe('timeline', () => {
     const { rows } = projectTimeline(data, parent, false, null, null, exact);
     expect(rows.map((row) => [row.childSessionId, row.status])).toEqual([['ses_a', 'unknown'], [null, 'unknown']]);
   });
-  test('validates pages and cursors', () => {
+  test('validates pages and cursors including expanded child session list limits', () => {
     expect(() => parsePage({ data: [] })).toThrow();
     expect(() => parsePage({ data: [], cursor: { next: 'x?bad' } })).toThrow();
+    expect(parsePage({ data: Array.from({ length: 120 }, () => ({})), cursor: {} }, 200).data).toHaveLength(120);
+    expect(() => parsePage({ data: Array.from({ length: 201 }, () => ({})), cursor: {} }, 200)).toThrow();
     expect(validCursor('abc+/==')).toBe(true);
     expect(validCursor('x'.repeat(1025))).toBe(false);
   });

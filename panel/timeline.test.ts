@@ -2,12 +2,15 @@ import { describe, expect, test } from 'bun:test';
 import type { GuestWorkflowRun, GuestWorkflowRunsSnapshot } from '@openchamber/sdk';
 import type { TimelineRow, TimelineSnapshot } from '../contract.ts';
 import {
+  STATUS_SUMMARY_MAX,
   WORKFLOW_STATE_BADGES,
   agentInstanceNumbers,
   createTimeline,
   createWorkflowController,
+  formatStatusSummary,
   formatWorkflowMeta,
   isTimelineBusy,
+  parseTimelineSettings,
   readSnapshot,
   readTimelineResponse,
   rowKey,
@@ -777,5 +780,266 @@ describe('lifecycle-driven refresh and workflow runs', () => {
     await Promise.resolve();
     controller.dispose();
     expect(subC.unsubscribed).toBe(1);
+  });
+
+  test('parses native timeline settings and updates auto-load depth dynamically without dropping loaded rows', async () => {
+    expect(parseTimelineSettings(undefined)).toEqual({ autoLoadPages: 10, showWorkflows: true, timeZone: 'local' });
+    expect(parseTimelineSettings({ 'auto-load-pages': '20', 'show-workflows': 'false', 'time-zone': 'utc' })).toEqual({
+      autoLoadPages: 20, showWorkflows: false, timeZone: 'utc',
+    });
+    expect(parseTimelineSettings({ 'auto-load-pages': '999', 'show-workflows': 'true', 'time-zone': 'invalid' })).toEqual({
+      autoLoadPages: 10, showWorkflows: true, timeZone: 'local',
+    });
+
+    const s = stand(1);
+    s.timeline.setVisible(true);
+    s.timeline.setSession('current');
+    await s.respond([row('p0')], 'c1');
+    await s.respond([row('p1')], 'c2');
+    expect(s.lastView()).toMatchObject({ kind: 'ready', earlier: 'capped', rows: [row('p0'), row('p1')] });
+
+    // Increasing page cap unlocks capped earlier history immediately.
+    s.timeline.setMaxAutoEarlierPages(2);
+    expect(s.calls().at(-1)).toEqual(['current', 'c2']);
+    await s.respond([row('p2')], 'c3');
+    expect(s.lastView()).toMatchObject({ kind: 'ready', earlier: 'capped', rows: [row('p0'), row('p1'), row('p2')] });
+  });
+
+  test('formats collapsed Work Status summaries within 60 characters and clears empty or no-session views', () => {
+    expect(formatStatusSummary({ kind: 'no-session' }, [workflowRun()])).toBeNull();
+    expect(formatStatusSummary({ kind: 'loading' }, [])).toBeNull();
+    expect(formatStatusSummary({ kind: 'ready', rows: [], latest: 'fresh', earlier: null, refreshing: false }, [])).toBeNull();
+    expect(formatStatusSummary({ kind: 'ready', rows: [row('a', 'completed')], latest: 'fresh', earlier: null, refreshing: false }, [])).toBe('1 task');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'running'), row('b', 'launching'), row('c', 'completed')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [])).toBe('2 running · 3 tasks');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'failed'), row('b', 'completed')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'running' })])).toBe('1 failed · 2 tasks · 1 wf active');
+    expect(formatStatusSummary({
+      kind: 'ready',
+      rows: [],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'completed' }), workflowRun({ id: 'run_2', state: 'completed' })])).toBe('2 workflows');
+
+    const summary = formatStatusSummary({
+      kind: 'ready',
+      rows: [row('a', 'running')],
+      latest: 'fresh', earlier: null, refreshing: false,
+    }, [workflowRun({ state: 'waiting' })]);
+    expect(summary).not.toBeNull();
+    expect(summary!.length).toBeLessThanOrEqual(STATUS_SUMMARY_MAX);
+  });
+
+  test('directory and session scope resets clear stale state atomically and discard pending reads without publishing old summaries', async () => {
+    type PendingRead = {
+      sessionId: string;
+      cursor: string | null;
+      resolve: (value: TimelineSnapshot) => void;
+      reject: (error: unknown) => void;
+    };
+    type PendingSub = {
+      sessionId: string;
+      listener: (snapshot: GuestWorkflowRunsSnapshot) => void;
+      resolve: (unsub: () => void) => void;
+      unsubscribed: number;
+    };
+    const pending: PendingRead[] = [];
+    const timers = new Set<() => void>();
+    const subs: PendingSub[] = [];
+    let currentView: TimelineView = { kind: 'loading' };
+    let currentRuns: GuestWorkflowRun[] = [];
+    let suppressSummary = false;
+    let publishedSummary: string | null | undefined = undefined;
+    const summaryLog: Array<string | null> = [];
+
+    const advance = () => {
+      const [fn] = [...timers];
+      timers.clear();
+      fn?.();
+    };
+    const respond = async (rows: TimelineRow[]) => {
+      const req = pending.shift()!;
+      req.resolve({ rows, nextCursor: null, messageIds: rows.map((r) => r.messageId) });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const syncSummary = () => {
+      if (suppressSummary) return;
+      const next = formatStatusSummary(currentView, currentRuns);
+      if (publishedSummary === next) return;
+      publishedSummary = next;
+      summaryLog.push(next);
+    };
+
+    const timeline = createTimeline(
+      (sessionId, cursor) => new Promise((resolve, reject) => {
+        pending.push({ sessionId, cursor, resolve, reject });
+      }),
+      (next) => {
+        currentView = next;
+        syncSummary();
+      },
+      (fn) => {
+        timers.add(fn);
+        return () => timers.delete(fn);
+      },
+    );
+    const workflows = createWorkflowController(
+      (sessionId, listener) => new Promise((resolve) => {
+        subs.push({ sessionId, listener, resolve, unsubscribed: 0 });
+      }),
+      (runs) => {
+        currentRuns = runs;
+        syncSummary();
+      },
+      () => false,
+    );
+
+    const switchSession = (nextId: string | null) => {
+      suppressSummary = true;
+      publishedSummary = undefined;
+      currentRuns = [];
+      timeline.setSession(nextId);
+      workflows.setSession(nextId);
+      suppressSummary = false;
+      syncSummary();
+    };
+    const resetDirectory = () => {
+      suppressSummary = true;
+      publishedSummary = undefined;
+      currentRuns = [];
+      timeline.reset();
+      workflows.reset();
+      suppressSummary = false;
+      syncSummary();
+    };
+
+    timeline.setVisible(true);
+    workflows.setVisible(true);
+    switchSession('ses_a');
+    expect(summaryLog.at(-1)).toBeNull();
+
+    // Populate session A with 1 running task + 1 running workflow.
+    const subA = subs[0]!;
+    subA.resolve(() => { subA.unsubscribed += 1; });
+    await Promise.resolve();
+    await respond([row('task_a', 'running')]);
+    subA.listener({
+      kind: 'workflow-runs',
+      sessionId: 'ses_a',
+      state: 'ready',
+      runs: [workflowRun({ id: 'run_a', sessionId: 'ses_a', state: 'running' })],
+      runsTotal: 1,
+      complete: true,
+    });
+    expect(summaryLog.at(-1)).toBe('1 running · 1 task · 1 wf active');
+
+    // Start a pending read in dir1, then switch directory while session ID stays ses_a.
+    advance();
+    expect(pending).toHaveLength(1);
+    const staleDirRead = pending.shift()!;
+    const beforeDirSwitch = summaryLog.length;
+    resetDirectory();
+    // Directory reset must clear to null without ever republishing dir1's rows or workflows.
+    expect(summaryLog.slice(beforeDirSwitch)).toEqual([null]);
+    expect(subA.unsubscribed).toBe(1);
+    // Single-flight read waits for staleDirRead to settle, then starts the dir2 read.
+    expect(pending).toHaveLength(0);
+    expect(subs).toHaveLength(2);
+    const subDir2 = subs[1]!;
+    subDir2.resolve(() => { subDir2.unsubscribed += 1; });
+    await Promise.resolve();
+
+    // Late response from dir1's pending read and old workflow subscription must be discarded.
+    staleDirRead.resolve({ rows: [row('stale_dir1', 'failed')], nextCursor: null, messageIds: ['m_old'] });
+    subA.listener({
+      kind: 'workflow-runs',
+      sessionId: 'ses_a',
+      state: 'ready',
+      runs: [workflowRun({ id: 'run_stale', sessionId: 'ses_a', state: 'running' })],
+      runsTotal: 1,
+      complete: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(summaryLog.slice(beforeDirSwitch)).toEqual([null]);
+    expect(pending).toHaveLength(1);
+
+    // Fresh dir2 read publishes dir2's summary cleanly.
+    await respond([row('task_dir2', 'completed')]);
+    expect(summaryLog.at(-1)).toBe('1 task');
+
+    // Session switch ses_a -> ses_b while ses_a has an active workflow and pending poll must not publish ses_a workflows under ses_b.
+    subDir2.listener({
+      kind: 'workflow-runs',
+      sessionId: 'ses_a',
+      state: 'ready',
+      runs: [workflowRun({ id: 'run_dir2', sessionId: 'ses_a', state: 'running' })],
+      runsTotal: 1,
+      complete: true,
+    });
+    expect(summaryLog.at(-1)).toBe('1 task · 1 wf active');
+    advance();
+    const staleSesARead = pending.shift()!;
+    const beforeSesSwitch = summaryLog.length;
+    switchSession('ses_b');
+    expect(summaryLog.slice(beforeSesSwitch)).toEqual([null]);
+    expect(subDir2.unsubscribed).toBe(1);
+
+    staleSesARead.resolve({ rows: [row('late_ses_a', 'running')], nextCursor: null, messageIds: ['m_late'] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(summaryLog.slice(beforeSesSwitch)).toEqual([null]);
+    expect(pending).toHaveLength(1);
+
+    await respond([row('task_b', 'completed'), row('task_b2', 'completed')]);
+    expect(summaryLog.at(-1)).toBe('2 tasks');
+
+    // Combined directory + session change (SDK 2.11.1 onReady -> onDirectory -> onSession order):
+    // reset(nextSessionId) must switch straight to ses_c without starting a throwaway read for ses_b!
+    const readsBeforeCombined = pending.length;
+    const beforeCombined = summaryLog.length;
+    suppressSummary = true;
+    publishedSummary = undefined;
+    currentRuns = [];
+    timeline.reset('ses_c');
+    workflows.reset('ses_c');
+    suppressSummary = false;
+    syncSummary();
+    expect(summaryLog.slice(beforeCombined)).toEqual([null]);
+    expect(pending.length - readsBeforeCombined).toBe(1);
+    expect(pending[0]!.sessionId).toBe('ses_c');
+    await respond([row('task_c', 'running')]);
+    expect(summaryLog.at(-1)).toBe('1 running · 1 task');
+
+    // Combined scope + settings update (increasing capped auto-load depth AND re-enabling workflows
+    // while switching from ses_c to ses_d): must never trigger an earlier-page read or workflow
+    // subscription on the previous session ses_c!
+    workflows.setSession(null);
+    timeline.setMaxAutoEarlierPages(0);
+    // Load ses_c with a capped nextCursor so raising page cap on ses_c would have triggered an earlier read.
+    timeline.reset('ses_c');
+    const cReq = pending.shift()!;
+    cReq.resolve({ rows: [row('c_head')], nextCursor: 'c_older', messageIds: ['m_c'] });
+    await Promise.resolve();
+    await Promise.resolve();
+    const subsBeforeCombo = subs.length;
+    const readsBeforeCombo = pending.length;
+    suppressSummary = true;
+    publishedSummary = undefined;
+    currentRuns = [];
+    timeline.reset('ses_d');
+    timeline.setMaxAutoEarlierPages(20);
+    workflows.reset('ses_d');
+    suppressSummary = false;
+    syncSummary();
+    // Only ses_d read and ses_d workflow subscription started; zero ses_c earlier-page reads or ses_c subscriptions.
+    expect(pending.slice(readsBeforeCombo).map((r) => [r.sessionId, r.cursor])).toEqual([['ses_d', null]]);
+    expect(subs.slice(subsBeforeCombo).map((sub) => sub.sessionId)).toEqual(['ses_d']);
   });
 });

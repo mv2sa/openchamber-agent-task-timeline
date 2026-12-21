@@ -232,6 +232,13 @@ export function createWorkflowController(
       teardown(true);
       sync();
     },
+    reset(next?: string | null) {
+      if (disposed) return;
+      if (next !== undefined) sessionId = next;
+      unsupportedSession = null;
+      teardown(true);
+      sync();
+    },
     setVisible(next: boolean) {
       if (disposed || visible === next) return;
       visible = next;
@@ -245,6 +252,71 @@ export function createWorkflowController(
       teardown(false);
     },
   };
+}
+
+export const STATUS_SUMMARY_MAX = 60;
+
+export type TimelineTimeZone = 'local' | 'utc';
+
+export type TimelineSettings = {
+  autoLoadPages: number;
+  showWorkflows: boolean;
+  timeZone: TimelineTimeZone;
+};
+
+const ALLOWED_AUTO_LOAD_PAGES = new Set([5, 10, 20]);
+
+export function parseTimelineSettings(raw: Record<string, string> | undefined): TimelineSettings {
+  const parsedPages = Number.parseInt(raw?.['auto-load-pages'] ?? '', 10);
+  return {
+    autoLoadPages: ALLOWED_AUTO_LOAD_PAGES.has(parsedPages) ? parsedPages : MAX_AUTO_EARLIER_PAGES,
+    showWorkflows: raw?.['show-workflows'] !== 'false',
+    timeZone: raw?.['time-zone'] === 'utc' ? 'utc' : 'local',
+  };
+}
+
+function pluralize(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export function formatStatusSummary(
+  view: TimelineView,
+  workflowRuns: readonly GuestWorkflowRun[] = [],
+): string | null {
+  if (view.kind === 'no-session') return null;
+  const rows = view.kind === 'ready' ? view.rows : [];
+  if (view.kind === 'loading' && workflowRuns.length === 0) return null;
+
+  let activeTasks = 0;
+  let failedTasks = 0;
+  for (const row of rows) {
+    if (row.status === 'running' || row.status === 'launching') activeTasks += 1;
+    else if (row.status === 'failed') failedTasks += 1;
+  }
+
+  let activeWorkflows = 0;
+  for (const run of workflowRuns) {
+    if (run.state === 'running' || run.state === 'awaiting-approval' || run.state === 'waiting') {
+      activeWorkflows += 1;
+    }
+  }
+
+  if (rows.length === 0 && workflowRuns.length === 0) return null;
+
+  const parts: string[] = [];
+  if (rows.length > 0) {
+    if (activeTasks > 0) parts.push(`${activeTasks} running`);
+    else if (failedTasks > 0) parts.push(`${failedTasks} failed`);
+    parts.push(pluralize(rows.length, 'task', 'tasks'));
+  }
+  if (workflowRuns.length > 0) {
+    if (activeWorkflows > 0) parts.push(`${activeWorkflows} wf active`);
+    else parts.push(pluralize(workflowRuns.length, 'workflow', 'workflows'));
+  }
+
+  const joined = parts.join(' · ').trim();
+  if (!joined) return null;
+  return joined.length <= STATUS_SUMMARY_MAX ? joined : `${joined.slice(0, STATUS_SUMMARY_MAX - 1).trimEnd()}…`;
 }
 
 export function statusControlsForView(view: TimelineView): GuestStatusControl[] {
@@ -325,7 +397,7 @@ export function createTimeline(
   schedule = scheduleRefresh,
   maxAutoEarlierPages = MAX_AUTO_EARLIER_PAGES,
 ) {
-  const pageCap = Number.isFinite(maxAutoEarlierPages) ? Math.max(0, Math.floor(maxAutoEarlierPages)) : MAX_AUTO_EARLIER_PAGES;
+  let pageCap = Number.isFinite(maxAutoEarlierPages) ? Math.max(0, Math.floor(maxAutoEarlierPages)) : MAX_AUTO_EARLIER_PAGES;
   let session: Session | null = null;
   let visible = false;
   let disposed = false;
@@ -454,23 +526,36 @@ export function createTimeline(
     }
   }
 
+  function createScope(id: string): Session {
+    return {
+      id,
+      snapshot: null,
+      headMessageIds: [],
+      headCursor: null,
+      hasPaged: false,
+      autoEarlierPages: 0,
+      seenCursors: new Set(),
+      latest: 'fresh',
+      earlier: 'idle',
+      manualRefresh: false,
+      retryEarlier: false,
+    };
+  }
+
   return {
     setSession(id: string | null) {
       if (disposed || (session?.id ?? null) === id) return;
       stopTimer();
-      session = id === null ? null : {
-        id,
-        snapshot: null,
-        headMessageIds: [],
-        headCursor: null,
-        hasPaged: false,
-        autoEarlierPages: 0,
-        seenCursors: new Set(),
-        latest: 'fresh',
-        earlier: 'idle',
-        manualRefresh: false,
-        retryEarlier: false,
-      };
+      session = id === null ? null : createScope(id);
+      refreshRequested = session !== null;
+      paint();
+      drain();
+    },
+    reset(next?: string | null) {
+      if (disposed) return;
+      stopTimer();
+      const targetId = next !== undefined ? next : (session?.id ?? null);
+      session = targetId === null ? null : createScope(targetId);
       refreshRequested = session !== null;
       paint();
       drain();
@@ -506,6 +591,20 @@ export function createTimeline(
       if (session.snapshot === null && session.latest === 'fresh') return;
       stopTimer();
       refreshRequested = true;
+      drain();
+    },
+    setMaxAutoEarlierPages(next: number) {
+      if (disposed || !Number.isFinite(next)) return;
+      const clamped = Math.max(0, Math.floor(next));
+      if (clamped === pageCap) return;
+      pageCap = clamped;
+      if (!session || !session.snapshot || session.snapshot.nextCursor === null) return;
+      if (session.earlier === 'capped' && session.autoEarlierPages < pageCap) {
+        session.earlier = 'idle';
+      } else if (session.earlier === 'idle' && session.autoEarlierPages >= pageCap) {
+        session.earlier = 'capped';
+      }
+      if (visible) paint();
       drain();
     },
     dispose() {

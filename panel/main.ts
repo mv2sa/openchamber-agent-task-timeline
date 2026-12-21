@@ -6,12 +6,16 @@ import {
   agentInstanceNumbers,
   createTimeline,
   createWorkflowController,
+  formatStatusSummary,
   formatWorkflowMeta,
   isTimelineBusy,
+  parseTimelineSettings,
   readTimelineResponse,
   rowKey,
   shouldRefreshForLifecycle,
   statusControlsForView,
+  type TimelineSettings,
+  type TimelineTimeZone,
   type TimelineView,
 } from './timeline.ts';
 
@@ -34,13 +38,14 @@ function setText(element: HTMLElement, value: string) {
   if (element.textContent !== value) element.textContent = value;
 }
 
-function timeFormats(locale: string) {
+function timeFormats(locale: string, mode: TimelineTimeZone = 'local') {
   const options = {
     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+    ...(mode === 'utc' ? { timeZone: 'UTC' as const } : {}),
   } as const;
   const short = new Intl.DateTimeFormat(locale, options);
   const precise = new Intl.DateTimeFormat(locale, { ...options, fractionalSecondDigits: 3, timeZoneName: 'longOffset' });
-  return { locale, short, precise, zone: precise.resolvedOptions().timeZone };
+  return { locale, mode, short, precise, zone: mode === 'utc' ? 'UTC' : precise.resolvedOptions().timeZone };
 }
 
 function mountTask(
@@ -134,7 +139,7 @@ function mountTask(
         setText(description, row.description ?? '');
       }
       if (!task || task.status !== row.status) badge.update(STATUS_BADGES[row.status]);
-      if (!task || task.startedAt !== row.startedAt || formattedLocale !== times.locale) {
+      if (!task || task.startedAt !== row.startedAt || formattedLocale !== `${times.locale}:${times.mode}`) {
         const date = row.startedAt === null ? null : new Date(row.startedAt);
         if (date) {
           short.dateTime = precise.dateTime = date.toISOString();
@@ -147,7 +152,7 @@ function mountTask(
           details.open = false;
           if (missing.parentElement !== clock) clock.replaceChildren(missing);
         }
-        formattedLocale = times.locale;
+        formattedLocale = `${times.locale}:${times.mode}`;
       }
       if (
         !task
@@ -242,7 +247,7 @@ function mountWorkflowRun(openRun: (runId: string) => Promise<void>) {
       setText(meta, nextMeta);
 
       const when = run.startedAt ?? run.createdAt;
-      if (!currentRun || (currentRun.startedAt ?? currentRun.createdAt) !== when || formattedLocale !== times.locale) {
+      if (!currentRun || (currentRun.startedAt ?? currentRun.createdAt) !== when || formattedLocale !== `${times.locale}:${times.mode}`) {
         const date = Number.isFinite(when) ? new Date(when) : null;
         if (date && Number.isFinite(date.getTime())) {
           timeEl.dateTime = date.toISOString();
@@ -251,7 +256,7 @@ function mountWorkflowRun(openRun: (runId: string) => Promise<void>) {
         } else {
           setText(timeEl, '');
         }
-        formattedLocale = times.locale;
+        formattedLocale = `${times.locale}:${times.mode}`;
       }
       currentRun = run;
     },
@@ -281,7 +286,8 @@ function mountPanel() {
   const host = connectHost();
   const tasks = new Map<string, ReturnType<typeof mountTask>>();
   const workflowCards = new Map<string, ReturnType<typeof mountWorkflowRun>>();
-  let times = timeFormats('en');
+  let times = timeFormats('en', 'local');
+  let settings: TimelineSettings = parseTimelineSettings(undefined);
   let view: TimelineView = { kind: 'loading' };
   let workflowRuns: GuestWorkflowRun[] = [];
   let requestedHeight: number | undefined;
@@ -291,6 +297,11 @@ function mountPanel() {
   let mobileWorkStatus = false;
   let currentSessionId: string | null = null;
   let supportsOpenSessionAnchor = false;
+  let supportsStatusSummary = false;
+  let statusSummaryUnsupported = false;
+  let suppressStatusSummary = false;
+  let publishedSummary: string | null | undefined = undefined;
+  let summarySyncSeq = 0;
 
   const CONTROL_RETRY_COOLDOWN_MS = 5_000;
   let supportsStatusControls = false;
@@ -326,6 +337,46 @@ function mountPanel() {
   });
   const refreshButton = refreshSlot.querySelector('button')!;
   refreshButton.setAttribute('aria-label', 'Refresh agent tasks');
+
+  function invalidateStatusSummary() {
+    publishedSummary = undefined;
+    summarySyncSeq += 1;
+  }
+
+  function syncStatusSummary() {
+    if (disposed || !ready || document.hidden || suppressStatusSummary || !supportsStatusSummary || statusSummaryUnsupported) return;
+    const nextSummary = formatStatusSummary(view, settings.showWorkflows ? workflowRuns : []);
+    if (publishedSummary === nextSummary) return;
+    publishedSummary = nextSummary;
+    const seq = ++summarySyncSeq;
+    void host.setStatusSummary(nextSummary).catch((error) => {
+      if (disposed || seq !== summarySyncSeq) return;
+      publishedSummary = undefined;
+      if (error instanceof HostRequestError && error.code === 'UNSUPPORTED') {
+        statusSummaryUnsupported = true;
+        supportsStatusSummary = false;
+      }
+    });
+  }
+
+  function applySettings(raw: Record<string, string> | undefined) {
+    const next = parseTimelineSettings(raw);
+    const timeZoneChanged = next.timeZone !== settings.timeZone;
+    const workflowsChanged = next.showWorkflows !== settings.showWorkflows;
+    const pagesChanged = next.autoLoadPages !== settings.autoLoadPages;
+    settings = next;
+    if (pagesChanged) timeline.setMaxAutoEarlierPages(next.autoLoadPages);
+    if (workflowsChanged) {
+      workflows.setSession(next.showWorkflows ? currentSessionId : null);
+      if (!next.showWorkflows) workflowRuns = [];
+    }
+    if (timeZoneChanged) {
+      times = timeFormats(times.locale, next.timeZone);
+    }
+    if (ready && (timeZoneChanged || workflowsChanged)) {
+      render(false);
+    }
+  }
 
   function controlKeyFor(current: TimelineView): string {
     if (current.kind === 'no-session') return 'none';
@@ -389,7 +440,7 @@ function mountPanel() {
     const refreshing = view.kind !== 'no-session' && view.kind !== 'loading' && view.refreshing;
     const tooLarge = view.kind === 'too-large' || latest === 'too-large';
     const stale = latest === 'failed';
-    const hasWorkflows = view.kind !== 'no-session' && workflowRuns.length > 0;
+    const hasWorkflows = view.kind !== 'no-session' && settings.showWorkflows && workflowRuns.length > 0;
     const loadingEarlierOnly = view.kind === 'ready' && latest === 'fresh' && rows.length === 0 && earlier === 'loading';
     const message = view.kind === 'no-session' ? 'Open a chat to see its agent tasks.'
       : view.kind === 'loading' ? (hasWorkflows ? '' : 'Loading agent tasks')
@@ -437,6 +488,7 @@ function mountPanel() {
     }
 
     if (syncControls) syncStatusControls();
+    syncStatusSummary();
     syncHeight();
   }
 
@@ -527,20 +579,48 @@ function mountPanel() {
     void host.setHeight(height).catch(() => undefined);
   }
 
+  function resetScope(nextSessionId: string | null, forceReset: boolean) {
+    if (!forceReset && currentSessionId === nextSessionId) return;
+    suppressStatusSummary = true;
+    try {
+      if (forceReset) invalidateHeaderControls(true);
+      invalidateStatusSummary();
+      currentSessionId = nextSessionId;
+      workflowRuns = [];
+      if (forceReset) {
+        timeline.reset(nextSessionId);
+        workflows.reset(settings.showWorkflows ? nextSessionId : null);
+      } else {
+        timeline.setSession(nextSessionId);
+        workflows.setSession(settings.showWorkflows ? nextSessionId : null);
+      }
+    } finally {
+      suppressStatusSummary = false;
+    }
+    if (forceReset) syncStatusControls(true);
+    syncStatusSummary();
+  }
+
   function setActiveSession(sessionId: string | null) {
-    currentSessionId = sessionId;
-    timeline.setSession(sessionId);
-    workflows.setSession(sessionId);
+    resetScope(sessionId, false);
+  }
+
+  function resetDirectoryScope() {
+    resetScope(currentSessionId, true);
   }
 
   const resize = new ResizeObserver(syncHeight);
   const onVisibility = () => {
     const nextVisible = ready && !document.hidden;
-    if (nextVisible && !wasVisible) invalidateHeaderControls(false);
+    if (nextVisible && !wasVisible) {
+      invalidateHeaderControls(false);
+      invalidateStatusSummary();
+    }
     wasVisible = nextVisible;
     timeline.setVisible(nextVisible);
     workflows.setVisible(nextVisible);
     syncStatusControls();
+    syncStatusSummary();
     syncHeight();
   };
   const unready = host.onReady((context) => {
@@ -549,35 +629,88 @@ function mountPanel() {
     const nextAnchor = context.features?.openSessionAnchor === true;
     const anchorChanged = nextAnchor !== supportsOpenSessionAnchor;
     supportsOpenSessionAnchor = nextAnchor;
+    const nextSummarySupport = !statusSummaryUnsupported
+      && context.features?.statusSummary === true;
+    if (nextSummarySupport !== supportsStatusSummary) {
+      supportsStatusSummary = nextSummarySupport;
+      invalidateStatusSummary();
+    }
     const nextSupportsControls = !statusControlsUnsupported && context.features?.statusControls === true;
     const controlsSupportChanged = nextSupportsControls !== supportsStatusControls;
     supportsStatusControls = nextSupportsControls;
     if (controlsSupportChanged) invalidateHeaderControls(ready);
+
+    // SDK 2.11.1 installs the new status scope before dispatching onReady -> onDirectory -> onSession.
+    // Reconcile both directory and session atomically BEFORE applying settings or rendering so
+    // stale rows/workflows can never be published under the new scope and combined directory+session
+    // switches never start a throwaway read for the previous session.
+    const nextDirectory = context.directory;
+    const nextSessionId = context.session?.id ?? null;
+    const directoryChanged = ready && lastDirectory !== undefined && nextDirectory !== lastDirectory;
+    const sessionChanged = ready && nextSessionId !== currentSessionId;
+    if (directoryChanged || sessionChanged) {
+      lastDirectory = nextDirectory;
+      suppressStatusSummary = true;
+      try {
+        const nextSettings = parseTimelineSettings(context.settings);
+        const locale = new Intl.Locale(context.locale || 'en');
+        settings = nextSettings;
+        if (locale.baseName !== times.locale || nextSettings.timeZone !== times.mode) {
+          document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
+          times = timeFormats(locale.baseName, nextSettings.timeZone);
+        }
+        // Reconcile controller scopes before applying settings side effects so history-depth
+        // increases or workflow re-enablement never read or subscribe against the previous session.
+        if (directoryChanged) invalidateHeaderControls(true);
+        invalidateStatusSummary();
+        currentSessionId = nextSessionId;
+        workflowRuns = [];
+        if (directoryChanged) {
+          timeline.reset(nextSessionId);
+          timeline.setMaxAutoEarlierPages(nextSettings.autoLoadPages);
+          workflows.reset(nextSettings.showWorkflows ? nextSessionId : null);
+        } else {
+          timeline.setSession(nextSessionId);
+          timeline.setMaxAutoEarlierPages(nextSettings.autoLoadPages);
+          workflows.setSession(nextSettings.showWorkflows ? nextSessionId : null);
+        }
+      } finally {
+        suppressStatusSummary = false;
+      }
+      if (directoryChanged || controlsSupportChanged) syncStatusControls(true);
+      syncStatusSummary();
+      return;
+    }
+
+    applySettings(context.settings);
     const locale = new Intl.Locale(context.locale || 'en');
     if (locale.baseName !== times.locale) {
       document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
-      times = timeFormats(locale.baseName);
+      times = timeFormats(locale.baseName, settings.timeZone);
       render(false);
     } else if (anchorChanged && ready) {
       render(false);
     }
     if (!ready) {
-      lastDirectory = context.directory;
+      lastDirectory = nextDirectory;
       ready = true;
-      setActiveSession(context.session?.id ?? null);
+      setActiveSession(nextSessionId);
       resize.observe(root);
       onVisibility();
-    } else if (controlsSupportChanged) {
-      syncStatusControls(true);
+    } else {
+      if (controlsSupportChanged) syncStatusControls(true);
+      syncStatusSummary();
     }
   });
   const undirectory = host.onDirectory((directory) => {
     if (lastDirectory !== undefined && directory !== lastDirectory) {
-      invalidateHeaderControls(true);
-      syncStatusControls(true);
+      lastDirectory = directory;
+      resetDirectoryScope();
+      return;
     }
     lastDirectory = directory;
   });
+  const unsettings = host.onSettings((next) => applySettings(next));
   const unsession = host.onSession((session) => setActiveSession(session?.id ?? null));
   const unlifecycle = host.onSessionLifecycle((event) => {
     if (disposed || !ready || document.hidden) return;
@@ -606,6 +739,7 @@ function mountPanel() {
     uncontrol();
     undirectory();
     unready();
+    unsettings();
     unsession();
     unlifecycle();
     refreshFallback.dispose();
