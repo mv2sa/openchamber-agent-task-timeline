@@ -1016,5 +1016,30 @@ describe('lifecycle-driven refresh and workflow runs', () => {
     expect(pending[0]!.sessionId).toBe('ses_c');
     await respond([row('task_c', 'running')]);
     expect(summaryLog.at(-1)).toBe('1 running · 1 task');
+
+    // Combined scope + settings update (increasing capped auto-load depth AND re-enabling workflows
+    // while switching from ses_c to ses_d): must never trigger an earlier-page read or workflow
+    // subscription on the previous session ses_c!
+    workflows.setSession(null);
+    timeline.setMaxAutoEarlierPages(0);
+    // Load ses_c with a capped nextCursor so raising page cap on ses_c would have triggered an earlier read.
+    timeline.reset('ses_c');
+    const cReq = pending.shift()!;
+    cReq.resolve({ rows: [row('c_head')], nextCursor: 'c_older', messageIds: ['m_c'] });
+    await Promise.resolve();
+    await Promise.resolve();
+    const subsBeforeCombo = subs.length;
+    const readsBeforeCombo = pending.length;
+    suppressSummary = true;
+    publishedSummary = undefined;
+    currentRuns = [];
+    timeline.reset('ses_d');
+    timeline.setMaxAutoEarlierPages(20);
+    workflows.reset('ses_d');
+    suppressSummary = false;
+    syncSummary();
+    // Only ses_d read and ses_d workflow subscription started; zero ses_c earlier-page reads or ses_c subscriptions.
+    expect(pending.slice(readsBeforeCombo).map((r) => [r.sessionId, r.cursor])).toEqual([['ses_d', null]]);
+    expect(subs.slice(subsBeforeCombo).map((sub) => sub.sessionId)).toEqual(['ses_d']);
   });
 });

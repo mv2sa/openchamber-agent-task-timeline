@@ -652,17 +652,33 @@ function mountPanel() {
       lastDirectory = nextDirectory;
       suppressStatusSummary = true;
       try {
-        applySettings(context.settings);
+        const nextSettings = parseTimelineSettings(context.settings);
         const locale = new Intl.Locale(context.locale || 'en');
-        if (locale.baseName !== times.locale) {
+        settings = nextSettings;
+        if (locale.baseName !== times.locale || nextSettings.timeZone !== times.mode) {
           document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
-          times = timeFormats(locale.baseName, settings.timeZone);
+          times = timeFormats(locale.baseName, nextSettings.timeZone);
+        }
+        // Reconcile controller scopes before applying settings side effects so history-depth
+        // increases or workflow re-enablement never read or subscribe against the previous session.
+        if (directoryChanged) invalidateHeaderControls(true);
+        invalidateStatusSummary();
+        currentSessionId = nextSessionId;
+        workflowRuns = [];
+        if (directoryChanged) {
+          timeline.reset(nextSessionId);
+          timeline.setMaxAutoEarlierPages(nextSettings.autoLoadPages);
+          workflows.reset(nextSettings.showWorkflows ? nextSessionId : null);
+        } else {
+          timeline.setSession(nextSessionId);
+          timeline.setMaxAutoEarlierPages(nextSettings.autoLoadPages);
+          workflows.setSession(nextSettings.showWorkflows ? nextSessionId : null);
         }
       } finally {
         suppressStatusSummary = false;
       }
-      resetScope(nextSessionId, directoryChanged);
-      if (controlsSupportChanged && !directoryChanged) syncStatusControls(true);
+      if (directoryChanged || controlsSupportChanged) syncStatusControls(true);
+      syncStatusSummary();
       return;
     }
 
