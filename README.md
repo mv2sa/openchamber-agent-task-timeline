@@ -14,6 +14,16 @@ The GitHub repository ships the built panel and service. Installing needs no Bun
 
 ## Demos
 
+### Agent Task Timeline 0.4.0 (Collapsed Work Status summary & native settings)
+
+Captured in stock OpenChamber 2.11.1 (dark mode) with synthetic chat and timeline data. Folding **Agent tasks** keeps a live summary (`1 running · 3 tasks`) in the section header on desktop and emulated phone, and **Settings → Extensions → Agent Task Timeline** exposes history depth, timestamp display, and workflow run visibility.
+
+<img src="docs/demos/v0.4-collapsed-desktop.png" alt="Desktop Work Status panel showing folded Agent tasks section with live 1 running and 3 tasks header summary" width="320"> <img src="docs/demos/v0.4-collapsed-mobile.png" alt="Emulated phone Work Status drawer showing folded Agent tasks section with live 1 running and 3 tasks summary" width="360">
+
+![Desktop OpenChamber Extensions settings showing Agent Task Timeline auto-load depth, timestamp display, and workflow run toggle](docs/demos/v0.4-settings-desktop.png)
+
+<img src="docs/demos/v0.4-settings-mobile.png" alt="Emulated phone OpenChamber Extensions settings showing Agent Task Timeline native settings" width="360">
+
 ### Agent Task Timeline 0.3.0 (Show call & Open chat)
 
 Captured in stock OpenChamber 2.11.0 (dark mode) with synthetic chat and timeline data. The phone view uses browser emulation.

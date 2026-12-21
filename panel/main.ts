@@ -299,6 +299,7 @@ function mountPanel() {
   let supportsOpenSessionAnchor = false;
   let supportsStatusSummary = false;
   let statusSummaryUnsupported = false;
+  let suppressStatusSummary = false;
   let publishedSummary: string | null | undefined = undefined;
   let summarySyncSeq = 0;
 
@@ -343,16 +344,12 @@ function mountPanel() {
   }
 
   function syncStatusSummary() {
-    if (disposed || !ready || document.hidden || !supportsStatusSummary || statusSummaryUnsupported) return;
-    const setStatusSummary = (host as typeof host & {
-      setStatusSummary?: (summary: string | null | undefined) => Promise<void>;
-    }).setStatusSummary;
-    if (typeof setStatusSummary !== 'function') return;
+    if (disposed || !ready || document.hidden || suppressStatusSummary || !supportsStatusSummary || statusSummaryUnsupported) return;
     const nextSummary = formatStatusSummary(view, settings.showWorkflows ? workflowRuns : []);
     if (publishedSummary === nextSummary) return;
     publishedSummary = nextSummary;
     const seq = ++summarySyncSeq;
-    void setStatusSummary(nextSummary).catch((error) => {
+    void host.setStatusSummary(nextSummary).catch((error) => {
       if (disposed || seq !== summarySyncSeq) return;
       publishedSummary = undefined;
       if (error instanceof HostRequestError && error.code === 'UNSUPPORTED') {
@@ -582,11 +579,34 @@ function mountPanel() {
     void host.setHeight(height).catch(() => undefined);
   }
 
+  function resetScope(nextSessionId: string | null, forceReset: boolean) {
+    if (!forceReset && currentSessionId === nextSessionId) return;
+    suppressStatusSummary = true;
+    try {
+      if (forceReset) invalidateHeaderControls(true);
+      invalidateStatusSummary();
+      currentSessionId = nextSessionId;
+      workflowRuns = [];
+      if (forceReset) {
+        timeline.reset(nextSessionId);
+        workflows.reset(settings.showWorkflows ? nextSessionId : null);
+      } else {
+        timeline.setSession(nextSessionId);
+        workflows.setSession(settings.showWorkflows ? nextSessionId : null);
+      }
+    } finally {
+      suppressStatusSummary = false;
+    }
+    if (forceReset) syncStatusControls(true);
+    syncStatusSummary();
+  }
+
   function setActiveSession(sessionId: string | null) {
-    if (currentSessionId !== sessionId) invalidateStatusSummary();
-    currentSessionId = sessionId;
-    timeline.setSession(sessionId);
-    workflows.setSession(settings.showWorkflows ? sessionId : null);
+    resetScope(sessionId, false);
+  }
+
+  function resetDirectoryScope() {
+    resetScope(currentSessionId, true);
   }
 
   const resize = new ResizeObserver(syncHeight);
@@ -610,7 +630,7 @@ function mountPanel() {
     const anchorChanged = nextAnchor !== supportsOpenSessionAnchor;
     supportsOpenSessionAnchor = nextAnchor;
     const nextSummarySupport = !statusSummaryUnsupported
-      && (context.features as (typeof context.features & { statusSummary?: true }) | undefined)?.statusSummary === true;
+      && context.features?.statusSummary === true;
     if (nextSummarySupport !== supportsStatusSummary) {
       supportsStatusSummary = nextSummarySupport;
       invalidateStatusSummary();
@@ -619,6 +639,33 @@ function mountPanel() {
     const controlsSupportChanged = nextSupportsControls !== supportsStatusControls;
     supportsStatusControls = nextSupportsControls;
     if (controlsSupportChanged) invalidateHeaderControls(ready);
+
+    // SDK 2.11.1 installs the new status scope before dispatching onReady -> onDirectory -> onSession.
+    // Reconcile both directory and session atomically BEFORE applying settings or rendering so
+    // stale rows/workflows can never be published under the new scope and combined directory+session
+    // switches never start a throwaway read for the previous session.
+    const nextDirectory = context.directory;
+    const nextSessionId = context.session?.id ?? null;
+    const directoryChanged = ready && lastDirectory !== undefined && nextDirectory !== lastDirectory;
+    const sessionChanged = ready && nextSessionId !== currentSessionId;
+    if (directoryChanged || sessionChanged) {
+      lastDirectory = nextDirectory;
+      suppressStatusSummary = true;
+      try {
+        applySettings(context.settings);
+        const locale = new Intl.Locale(context.locale || 'en');
+        if (locale.baseName !== times.locale) {
+          document.documentElement.dir = locale.language === 'ar' || locale.language === 'he' ? 'rtl' : 'ltr';
+          times = timeFormats(locale.baseName, settings.timeZone);
+        }
+      } finally {
+        suppressStatusSummary = false;
+      }
+      resetScope(nextSessionId, directoryChanged);
+      if (controlsSupportChanged && !directoryChanged) syncStatusControls(true);
+      return;
+    }
+
     applySettings(context.settings);
     const locale = new Intl.Locale(context.locale || 'en');
     if (locale.baseName !== times.locale) {
@@ -629,9 +676,9 @@ function mountPanel() {
       render(false);
     }
     if (!ready) {
-      lastDirectory = context.directory;
+      lastDirectory = nextDirectory;
       ready = true;
-      setActiveSession(context.session?.id ?? null);
+      setActiveSession(nextSessionId);
       resize.observe(root);
       onVisibility();
     } else {
@@ -641,10 +688,9 @@ function mountPanel() {
   });
   const undirectory = host.onDirectory((directory) => {
     if (lastDirectory !== undefined && directory !== lastDirectory) {
-      invalidateHeaderControls(true);
-      invalidateStatusSummary();
-      syncStatusControls(true);
-      syncStatusSummary();
+      lastDirectory = directory;
+      resetDirectoryScope();
+      return;
     }
     lastDirectory = directory;
   });

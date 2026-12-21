@@ -232,6 +232,13 @@ export function createWorkflowController(
       teardown(true);
       sync();
     },
+    reset(next?: string | null) {
+      if (disposed) return;
+      if (next !== undefined) sessionId = next;
+      unsupportedSession = null;
+      teardown(true);
+      sync();
+    },
     setVisible(next: boolean) {
       if (disposed || visible === next) return;
       visible = next;
@@ -519,23 +526,36 @@ export function createTimeline(
     }
   }
 
+  function createScope(id: string): Session {
+    return {
+      id,
+      snapshot: null,
+      headMessageIds: [],
+      headCursor: null,
+      hasPaged: false,
+      autoEarlierPages: 0,
+      seenCursors: new Set(),
+      latest: 'fresh',
+      earlier: 'idle',
+      manualRefresh: false,
+      retryEarlier: false,
+    };
+  }
+
   return {
     setSession(id: string | null) {
       if (disposed || (session?.id ?? null) === id) return;
       stopTimer();
-      session = id === null ? null : {
-        id,
-        snapshot: null,
-        headMessageIds: [],
-        headCursor: null,
-        hasPaged: false,
-        autoEarlierPages: 0,
-        seenCursors: new Set(),
-        latest: 'fresh',
-        earlier: 'idle',
-        manualRefresh: false,
-        retryEarlier: false,
-      };
+      session = id === null ? null : createScope(id);
+      refreshRequested = session !== null;
+      paint();
+      drain();
+    },
+    reset(next?: string | null) {
+      if (disposed) return;
+      stopTimer();
+      const targetId = next !== undefined ? next : (session?.id ?? null);
+      session = targetId === null ? null : createScope(targetId);
       refreshRequested = session !== null;
       paint();
       drain();

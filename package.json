@@ -11,7 +11,7 @@
     "check": "bun run typecheck && bun run build && node --check panel/main.js && node --check service/main.js && bun run test && bun run check:sdk"
   },
   "devDependencies": {
-    "@openchamber/sdk": "2.11.0",
+    "@openchamber/sdk": "2.11.1",
     "@types/bun": "1.4.5"
   },
   "openchamber": {
