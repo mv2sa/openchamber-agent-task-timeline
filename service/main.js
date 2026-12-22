@@ -9,6 +9,26 @@ var timestamp = (value) => typeof value === "number" && Number.isSafeInteger(val
 var validSessionId = (value) => id(value, "ses") !== null;
 var validCursor = (value) => typeof value === "string" && value.length > 0 && value.length <= 1024 && /^[A-Za-z0-9_+/=-]+$/.test(value);
 var CHILD_SESSION_LIST_LIMIT = 200;
+var MAX_RESPONSE_BYTES = 8000000;
+function declaredContentLength(header) {
+  const raw = header?.trim() ?? "";
+  if (!/^\d+$/.test(raw))
+    return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+function isResponseTooLargeBody(body) {
+  try {
+    const parsed = object(JSON.parse(body));
+    if (!parsed)
+      return false;
+    if (parsed.code === "RESPONSE_TOO_LARGE" || parsed.error === "RESPONSE_TOO_LARGE")
+      return true;
+    return object(parsed.error)?.code === "RESPONSE_TOO_LARGE";
+  } catch {
+    return false;
+  }
+}
 function parsePage(value, limit = 30) {
   const page = object(value);
   const cursor = object(page?.cursor);
@@ -201,8 +221,31 @@ try {
 }
 if (!Number.isInteger(port) || port < 1 || port > 65535 || !token)
   throw new Error("Service configuration unavailable");
+var MAX_ERROR_BODY_BYTES = 4096;
+var MESSAGE_PAGE_LIMITS = [30, 6, 1];
 
 class ResponseTooLarge extends Error {
+}
+async function readStream(body, maxBytes) {
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const part = await reader.read();
+      if (part.done)
+        break;
+      size += part.value.length;
+      if (size > maxBytes)
+        throw new ResponseTooLarge;
+      chunks.push(part.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {
+      return;
+    });
+  }
+  return Buffer.concat(chunks, size);
 }
 async function read(path, params, deadline = Infinity) {
   const remaining = Math.min(4000, deadline - Date.now());
@@ -216,38 +259,51 @@ async function read(path, params, deadline = Infinity) {
     redirect: "error",
     signal: AbortSignal.timeout(remaining)
   });
-  if (!response.ok || !response.body)
-    throw new Error("OpenCode request failed");
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (;; ) {
-      const part = await reader.read();
-      if (part.done)
-        break;
-      size += part.value.length;
-      if (size > 4000000)
-        throw new ResponseTooLarge;
-      chunks.push(part.value);
+  if (!response.ok) {
+    if (response.status === 413) {
+      await response.body?.cancel().catch(() => {
+        return;
+      });
+      throw new ResponseTooLarge;
     }
-  } finally {
-    await reader.cancel().catch(() => {
+    if (response.status === 502 && response.body) {
+      let bodyText = "";
+      try {
+        bodyText = (await readStream(response.body, MAX_ERROR_BODY_BYTES)).toString("utf8");
+      } catch {}
+      if (isResponseTooLargeBody(bodyText))
+        throw new ResponseTooLarge;
+      throw new Error("OpenCode request failed");
+    }
+    await response.body?.cancel().catch(() => {
       return;
     });
+    throw new Error("OpenCode request failed");
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!response.body)
+    throw new Error("OpenCode request failed");
+  const declared = declaredContentLength(response.headers.get("content-length"));
+  if (declared !== null && declared > MAX_RESPONSE_BYTES) {
+    await response.body.cancel().catch(() => {
+      return;
+    });
+    throw new ResponseTooLarge;
+  }
+  return JSON.parse((await readStream(response.body, MAX_RESPONSE_BYTES)).toString("utf8"));
 }
-async function readMessages(session, cursor) {
+async function readMessages(session, cursor, deadline) {
   const path = `/api/session/${session}/message`;
-  const readPage = (limit) => read(path, cursor ? { cursor, limit: String(limit) } : { order: "desc", limit: String(limit) }).then((value) => parsePage(value, limit));
-  try {
-    return await readPage(30);
-  } catch (error) {
-    if (!(error instanceof ResponseTooLarge))
-      throw error;
-    return readPage(6);
+  for (let index = 0;index < MESSAGE_PAGE_LIMITS.length; index += 1) {
+    const limit = MESSAGE_PAGE_LIMITS[index];
+    try {
+      const value = await read(path, cursor ? { cursor, limit: String(limit) } : { order: "desc", limit: String(limit) }, deadline);
+      return parsePage(value, limit);
+    } catch (error) {
+      if (!(error instanceof ResponseTooLarge) || index === MESSAGE_PAGE_LIMITS.length - 1)
+        throw error;
+    }
   }
+  throw new ResponseTooLarge;
 }
 async function visitUntil(items, deadline, visit) {
   let next = 0;
@@ -293,7 +349,7 @@ http.createServer((req, res) => {
     return;
   }
   const deadline = Date.now() + 16000;
-  readMessages(session, cursor).then(async (page) => {
+  readMessages(session, cursor, deadline).then(async (page) => {
     const firstPage = cursor === null;
     const preliminary = projectTimeline(page, session, firstPage, null, null);
     if (preliminary.rows.length === 0) {
