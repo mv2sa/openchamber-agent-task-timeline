@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { confirmFirstPrompt, parsePage, projectTimeline, readChild, validCursor } from './timeline';
+import { GUEST_REQUEST_RESPONSE_MAX } from '@openchamber/sdk';
+import {
+  MAX_RESPONSE_BYTES,
+  confirmFirstPrompt,
+  declaredContentLength,
+  isResponseTooLargeBody,
+  parsePage,
+  projectTimeline,
+  readChild,
+  validCursor,
+} from './timeline';
 
 const parent = 'ses_parent';
 const page = (data: unknown[], next: string | null = null) => ({ data, next });
@@ -131,7 +141,32 @@ describe('timeline', () => {
     expect(() => parsePage({ data: [], cursor: { next: 'x?bad' } })).toThrow();
     expect(parsePage({ data: Array.from({ length: 120 }, () => ({})), cursor: {} }, 200).data).toHaveLength(120);
     expect(() => parsePage({ data: Array.from({ length: 201 }, () => ({})), cursor: {} }, 200)).toThrow();
+    expect(parsePage({ data: [{}], cursor: { next: 'older_cursor' } }, 1)).toEqual({ data: [{}], next: 'older_cursor' });
+    expect(parsePage({ data: [], cursor: { next: 'older_cursor' } }, 1)).toEqual({ data: [], next: null });
     expect(validCursor('abc+/==')).toBe(true);
     expect(validCursor('x'.repeat(1025))).toBe(false);
+  });
+  test('parses Content-Length headers and OpenChamber RESPONSE_TOO_LARGE envelopes strictly', () => {
+    expect(MAX_RESPONSE_BYTES).toBe(GUEST_REQUEST_RESPONSE_MAX);
+    expect(declaredContentLength('8000000')).toBe(8_000_000);
+    expect(declaredContentLength(' 42 ')).toBe(42);
+    expect(declaredContentLength('99999999999999999999999')).toBe(Number.POSITIVE_INFINITY);
+    for (const invalid of [null, '', '-1', '12.5', '12 bytes', '1e6']) {
+      expect(declaredContentLength(invalid)).toBeNull();
+    }
+    expect(isResponseTooLargeBody('{"error":{"code":"RESPONSE_TOO_LARGE","message":"OpenCode response exceeds the size limit."}}')).toBe(true);
+    expect(isResponseTooLargeBody('{"error":"RESPONSE_TOO_LARGE","message":"too large"}')).toBe(true);
+    expect(isResponseTooLargeBody('{"code":"RESPONSE_TOO_LARGE"}')).toBe(true);
+    for (const other of [
+      '',
+      'Bad Gateway',
+      'null',
+      '[]',
+      '{"error":{"code":"OPENCODE_UNAVAILABLE","message":"unavailable"}}',
+      '{"error":{"code":"TOO_MANY_READS","message":"busy"}}',
+      '{"error":"SERVICE_FAILED"}',
+    ]) {
+      expect(isResponseTooLargeBody(other)).toBe(false);
+    }
   });
 });

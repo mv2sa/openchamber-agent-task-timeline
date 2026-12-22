@@ -14,6 +14,26 @@ export const validCursor = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 1024 && /^[A-Za-z0-9_+/=-]+$/.test(value);
 
 export const CHILD_SESSION_LIST_LIMIT = 200;
+// Matches @openchamber/sdk GUEST_REQUEST_RESPONSE_MAX without bundling browser SDK helpers into the host service.
+export const MAX_RESPONSE_BYTES = 8_000_000;
+
+export function declaredContentLength(header: string | null): number | null {
+  const raw = header?.trim() ?? '';
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+export function isResponseTooLargeBody(body: string): boolean {
+  try {
+    const parsed = object(JSON.parse(body));
+    if (!parsed) return false;
+    if (parsed.code === 'RESPONSE_TOO_LARGE' || parsed.error === 'RESPONSE_TOO_LARGE') return true;
+    return object(parsed.error)?.code === 'RESPONSE_TOO_LARGE';
+  } catch {
+    return false;
+  }
+}
 
 export function parsePage(value: unknown, limit = 30): { data: unknown[]; next: string | null } {
   const page = object(value);
