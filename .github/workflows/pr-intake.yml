@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   intake:
-    uses: mv2sa/.github/.github/workflows/pr-intake.yml@c0a8186bee5d6e5d380bf433c95d22254b6cfa1b
+    uses: mv2sa/.github/.github/workflows/pr-intake.yml@a6c817303d6f9812321d26ec638ba512848cd9a5
     with:
       pr-number: ${{ github.event.pull_request.number }}
       allowed-media-prefixes: "docs/demos/"
