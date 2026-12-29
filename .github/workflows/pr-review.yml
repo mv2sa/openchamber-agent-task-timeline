@@ -1,0 +1,45 @@
+name: PR review
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ["Copilot review watcher"]
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+  actions: write
+
+jobs:
+  review:
+    if: >-
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        (github.event.comment.body == '/review' || startsWith(github.event.comment.body, '/review '))) ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.event == 'pull_request_review' || github.event.workflow_run.event == 'pull_request') &&
+        github.event.workflow_run.head_repository.full_name == github.repository)
+    uses: mv2sa/.github/.github/workflows/pr-review.yml@4f03c2d4ba5bba3ed4dca927493a5ee068e368b4
+    with:
+      pr-number: ${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || 0 }}
+      commenter: ${{ github.event.comment.user.login || '' }}
+      author-association: ${{ github.event.comment.author_association || '' }}
+      comment-body: ${{ github.event.comment.body || '/review' }}
+      models: ${{ vars.PR_REVIEW_MODELS || 'openai/gpt-6.3-astra,azure/gpt-6.2-sol' }}
+      delta-models: ${{ vars.PR_REVIEW_DELTA_MODELS || 'azure/gpt-6.2-sol,openai/gpt-6.3-astra' }}
+      convergence-cap: 4
+      enable-review-gate: false
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      AZURE_API_KEY: ${{ secrets.AZURE_API_KEY }}
+      AZURE_RESOURCE_NAME: ${{ secrets.AZURE_RESOURCE_NAME }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+      actions: write

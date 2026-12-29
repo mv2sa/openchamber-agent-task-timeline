@@ -1,0 +1,34 @@
+# Zero-permission sentinel that wakes default-branch pr-review.yml via workflow_run
+# when GitHub Copilot fails to review a same-repo PR (explicit quota/error review)
+# or silently skips assignment when opened/marked ready while out of quota.
+# Never grant permissions or secrets to this workflow.
+name: Copilot review watcher
+
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  detect:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      (
+        github.event_name == 'pull_request' ||
+        (github.event_name == 'pull_request_review' &&
+          github.event.review.user.login == 'copilot-pull-request-reviewer[bot]' &&
+          github.event.review.state == 'commented' &&
+          startsWith(github.event.review.body, 'Copilot was unable to review this pull request'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wait for automatic Copilot assignment on ready PR
+        if: github.event_name == 'pull_request'
+        run: sleep 45
+      - name: Signal default-branch fallback
+        run: echo "Handing off to default-branch pr-review.yml via workflow_run."
