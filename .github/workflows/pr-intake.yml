@@ -2,25 +2,31 @@ name: PR intake
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, labeled, unlabeled, closed]
 
 permissions:
   contents: read
   pull-requests: write
   issues: write
+  statuses: write
 
 concurrency:
   group: pr-intake-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   intake:
-    uses: mv2sa/.github/.github/workflows/pr-intake.yml@6d2d0dad074f1f7da3a2779ee0d2195febfa0d25
+    uses: mv2sa/.github/.github/workflows/pr-intake.yml@a6c817303d6f9812321d26ec638ba512848cd9a5
     with:
       pr-number: ${{ github.event.pull_request.number }}
       allowed-media-prefixes: "docs/demos/"
       extra-size-excludes: "panel/main.js,service/main.js"
+      enable-review-gate: false
+      enable-provenance-gate: true
+      provenance-enforcement: "advisory"
+      provenance-scope: "maintainers"
     permissions:
       contents: read
       pull-requests: write
       issues: write
+      statuses: write
