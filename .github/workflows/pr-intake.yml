@@ -21,6 +21,7 @@ jobs:
       pr-number: ${{ github.event.pull_request.number }}
       allowed-media-prefixes: "docs/demos/"
       extra-size-excludes: "panel/main.js,service/main.js"
+      enable-review-gate: false
       enable-provenance-gate: true
       provenance-enforcement: "advisory"
       provenance-scope: "maintainers"
