@@ -49,7 +49,7 @@ Open the workspace drawer to see the same timeline. Tap **Open chat** on a task 
 ## Use the timeline
 
 - Open **Work Status → Agent tasks**. On a phone, open the workspace drawer first.
-- Select a timestamp to see milliseconds and the time zone. If OpenCode didn't record the start, the row still appears with **Invocation time unknown**.
+- Select a timestamp to see milliseconds and the time zone. A row without a recorded start shows **Invocation time unknown**.
 - Choose **Show call** to scroll directly to the invocation message in the current chat. On a phone, close the workspace drawer to see it.
 - Choose **Open chat** to select a linked child. On a phone, close the workspace drawer to see it. When the same agent name has more than one linked call, a numbered suffix such as **reviewer (1)** identifies rows that share the same child chat.
 - When a chat runs OpenChamber workflows and the **See workflow runs** permission is enabled, **Workflow runs** appears below the agent task list with phase and agent progress. Choose **Open run** to jump to that run in the Workflows panel (or the phone Workflows tab).
